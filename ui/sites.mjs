@@ -66,7 +66,7 @@ export const SITES = {
   naver: {
     key: 'naver', label: '네이버 예약', base: 'https://booking.naver.com',
     buyerMode: 'account', agrees: [], captcha: '필요 시 직접 인증', needsInfo: false,
-    login: 'required', note: '네이버 계정으로 예약합니다. 신청서까지 자동 진행하고 최종 확인·결제는 직접 합니다.',
+    login: 'required', note: "네이버 계정으로 예약합니다. 신청서까지 자동 진행하고, 켜 두면 최종 '동의하고 결제/예약하기'와 네이버페이 'N원 결제하기'도 각 1회 누릅니다(상품·금액 상한 확인). 결제 비밀번호·인증은 직접 합니다.",
   },
   rhe: {
     key: 'rhe', label: RHE.label, base: RHE.base,

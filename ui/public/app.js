@@ -19,8 +19,9 @@ const FORM_HINT = {
   ptd: '오늘의 한 페이지는 <b>예약 서버에 시간표가 있는 마지막 날짜</b>까지 예약됩니다 (지금은 오늘+6일).',
   oas: '오아시스 뮤지엄은 <b>매일 자정에 6일 뒤 날짜가 열립니다</b> (사이트 안내문).',
 };
-/** 네이버 무통장입금 예약 확정 — 서버가 켜 둔 경우(KKUL_NAVER_BANK=1)에만 화면에 보이고 실행에 실린다 */
-const bankOn = () => isNaver() && !!S.naverBank && !!$('naverConfirm')?.checked;
+/** 네이버 최종 '동의하고 결제/예약하기' 자동 1회 — 기본 off, 켤 때 확인 + 결제 금액 상한 필수 */
+const naverFinalOn = () => isNaver() && !!$('naverFinal')?.checked;
+const NAVER_FINAL_CONFIRM = "네이버 신청서의 최종 '동의하고 결제하기 / 예약하기' 를 자동으로 1회 누르고, 네이버페이 결제 화면으로 넘어가면 'N원 결제하기'도 1회 누릅니다.\n\n• 신청서의 상품·날짜·시간이 목표와 같고 결제 금액이 상한 이하일 때만 누릅니다\n• 결제 화면에서는 상품·판매자가 목표와 같고 총 주문금액이 상한 이하일 때만, 이미 선택된 결제수단 그대로 누릅니다\n• 네이버페이 비밀번호·인증은 직접 해야 합니다\n• 필수 입력·보안 확인이 남아 있으면 직접 끝낼 때까지(최대 3분) 기다립니다\n• 응답이 불명확해도 다시 누르지 않습니다\n\n켤까요?";
 /** 사이트별 '예약하기' 자동 클릭 기본값 — 단편선은 캡차가 없고 예약좌표 검증이 가능해 on.
  *  키이스케이프도 on (2026-11-16 사용자 결정): 체크박스 자동 → 문제는 사람 → 토큰이 생기면 검증 후 1회 클릭. 신청서형 최종 버튼은 off */
 const autoKey = () => 'ke.autosub' + (isNaver() ? '.naver' : isDps() ? '.dps' : isZw() ? '.zeroworld' : isForm() ? '.' + S.site : '');
@@ -59,7 +60,7 @@ function renderSub() {
   $('autosubLabel').textContent = isNaver() ? '신청서까지 자동 진행' : dps ? "'예약하기' 자동 클릭 (단편선 기본값)" : isForm() ? `최종 '${finalBtn()}'까지 자동 클릭` : "자동예약";
   $('subHint').innerHTML = isForm() ? ($('autosub').checked
     ? `<b style="color:#f55">신청서가 목표와 모두 맞으면 '${esc(finalBtn())}'을 1회 자동 클릭합니다 — ${esc(S.finalMeans || '예약 생성')}</b>. 실패해도 다시 누르지 않습니다.`
-    : `마지막 '${esc(finalBtn())}'${josa(finalBtn(), '은', '는')} 직접 클릭합니다 (${esc(S.finalMeans || '예약 생성')}).`) : isNaver() ? (bankOn() ? '무통장입금 예약 확정까지 진행합니다. 실제 입금은 직접 진행하세요.' : S.naverBank ? '무통장입금 예약 확정 옵션을 켜면 최종 확정까지 진행합니다.' : '신청서까지 자동 진행합니다. 최종 확인·결제는 네이버 화면에서 직접 하세요.') : dps
+    : `마지막 '${esc(finalBtn())}'${josa(finalBtn(), '은', '는')} 직접 클릭합니다 (${esc(S.finalMeans || '예약 생성')}).`) : isNaver() ? (naverFinalOn() ? '<b style="color:#f55">신청서에 이어 최종 \'동의하고 결제/예약하기\'와 네이버페이 \'결제하기\'를 각 1회 자동 클릭합니다</b> — 금액이 상한 이하일 때만. 결제 비밀번호·인증은 직접 하세요.' : '신청서까지 자동 진행합니다. 최종 확인·결제는 네이버 화면에서 직접 하세요.') : dps
     ? ('단편선은 캡차가 없어 <b>예약하기 자동 클릭이 기본</b>입니다. 클릭 후 결제화면에서 이름/연락처/입금자명 · 무통장입금 · <b>약관 전체동의</b>까지 자동 처리하고, '
       + (pay && pay.checked
         ? '마지막 <b style="color:#f55">\'결제하기\'까지 자동으로 1회 클릭합니다 — 결제가 실제로 진행됩니다</b>.'
@@ -80,7 +81,7 @@ function onAutoSub() {
   localStorage.setItem(autoKey(), $('autosub').checked ? '1' : '0');
   // 결제까지 자동은 '예약하기' 자동이 전제다 — 예약하기를 끄면 결제하기 체크도 함께 끈다
   if (!$('autosub').checked && $('paybtn').checked) { $('paybtn').checked = false; localStorage.setItem('ke.paybtn', '0'); }
-  if (!$('autosub').checked && $('naverConfirm')) { $('naverConfirm').checked = false; localStorage.setItem('ke.naver.bankConfirm', '0'); }
+  if (!$('autosub').checked && $('naverFinal')) { $('naverFinal').checked = false; localStorage.setItem('ke.naver.final', '0'); }
   renderSub();
   return true;
 }
@@ -170,7 +171,6 @@ async function loadEnv() {
   if (S.site !== site || S.runEpoch !== epoch) return;
   if (S.cdp !== e.cdp_port) { lockVersion++; S.unlock = null; }
   S.cdp = e.cdp_port;
-  S.naverBank = !!e.naverBank;
   S.finalButton = e.finalButton || ''; S.finalMeans = e.finalMeans || ''; S.finalAuto = e.finalAuto !== false;
   if (e.cdp !== 'OK' && S.site === 'keyescape' && !S.unlockFixing) { lockVersion++; updateLock('disconnected', '개발자모드 · 브라우저 연결 필요'); }
   $('reconnectBrowser').style.display = e.desktop ? '' : 'none';
@@ -372,10 +372,10 @@ async function fire(dry, wo) {
     if (p) body.person = p;   // 신청서의 '예약 인원' — 미선택이면 러너가 화면의 테마 최소 인원으로 채운다
   }
   if (isNaver()) { delete body.name; delete body.hp; delete body.dep; }
-  if (bankOn() && !dry && !wo) {
+  if (naverFinalOn() && !dry && !wo) {
     if (!$('autosub').checked) return alert('신청서까지 자동 진행을 먼저 켜 주세요.');
-    body.bankConfirm = true; body.bankMax = Number($('naverBankMax').value);
-    if (!Number.isSafeInteger(body.bankMax) || body.bankMax <= 0) return alert('무통장입금 예약금 상한을 입력해 주세요.');
+    body.finalSubmit = true; body.finalMax = Number($('naverFinalMax').value);
+    if (!Number.isSafeInteger(body.finalMax) || body.finalMax <= 0) return alert('최종 버튼 결제 금액 상한(원)을 입력해 주세요.');
   }
 
   if (dry) body.dry = true;

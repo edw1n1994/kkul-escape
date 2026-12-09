@@ -3,6 +3,70 @@
 > 이 문서는 세션 메모리를 이관하기 위한 것이다. 코드가 정답이고 이 문서는 방향·경험·금기 사항을 담는다.
 > 모든 실측은 2026-09-07 ~ 09-09, macOS + Chrome CDP :9222 환경에서 얻은 것.
 
+## 찰리이스케이프 1·2호점 추가 (2026-12-08, 미커밋·미배포)
+
+- 사용자 요청(지도 place 1241369073 · 2060978452). 네이버 업체 1105850 '퀴즈카페'(5739089) · 1585385 '퀴즈카페2'(7411891).
+  '이용관련 안내' 상품(6209116·7408086)은 "예약하지 말아주세요" → 제외.
+- 오픈: 상품 공지 "예약일 기준 1주일 전 오후 10시" → `leadDays 7 · openTime 22:00`. 12/8 14시 달력: 2호점 12/14 까지 열림·12/15 닫힘(일치).
+- 시간표: 공개 hourlySchedule 를 날짜별로 다시 조회(로그인 없는 격리 헤드리스 크롬, 날짜 칸 클릭만). 12/12 부터 주말 10:10·14:30·18:50,
+  평일은 2호점 12/7 부터 15:00·19:20(이전 14:50). **1호점 평일은 14:50 이 정원 0, 15:00 은 12/11·12/14 에만 있음** →
+  2호점과 같은 15:00·19:20 으로 등록했지만 1호점 평일 운영은 미확인.
+- 예약 방식: '예약 신청' 후 매장 계좌 입금(10만원, 15분 내)으로 확정 — 네이버페이 결제 없음. 최종 버튼은 '동의하고 예약하기/예약 신청하기' 계열 예상(미확인).
+
+## 네이버페이 '결제하기' 자동 클릭 (2026-12-08, 미커밋·미배포)
+
+- 사용자 요청: 드림이스케이프(바야흐로 등)처럼 결제 화면으로 넘어가는 매장은 '결제하기'까지 누르게. 별도 옵션 없이 기존 최종 버튼 옵션·상한(`--final-submit --final-max`)에 포함.
+- 실화면 확보: 사용자 평소 크롬(디버그 포트 없음, Apple Events JS 꺼짐)의 주문서 탭을 AppleScript `save … as "complete html"` 로 저장(설정 변경 없이 가능).
+  앱 예약용 크롬 프로필은 네이버 미로그인이라 주문 URL 을 열면 로그인 화면으로 간다.
+- 주문서 `orders.pay.naver.com/order/checkout/easybooking/<id>` 구조: CSS 모듈 `Module_local__hash`(예약 화면의 `Module__local__hash` 와 다름).
+  상품 `ProductSummary_name`(= 네이버 상품명 = og:title), `ProductSummary_text-count`(총 1건), 판매자 `Merchant_highlight`(드림이스케이프),
+  총액 `ProductPrice_desc-total`, 버튼 `button.SubmitButton_button-pay__*[data-nlog-area=order_pay_button]`(숫자 롤링 aria-hidden + `.blind` 금액 + '원 결제하기'),
+  결제수단 라디오 `input[name=payment]`(카드 간편결제 기본 선택), 포인트·후불결제 영역 별도. 날짜·회차는 주문서에 안 보인다(신청서 게이트가 담당).
+- 구현: `naverPayPage`(게이트) · `driveNaverFinal`(tag/what 매개변수로 재사용, 최대 90초) · `reportNaverPay`(URL 만 확인, 주문 id 는 로그에서 가림).
+  결제 게이트 실패 시 "예약 신청은 접수됐지만 결제하기는 누르지 않았습니다"로 종료. 비밀번호·인증은 사람.
+- 검증: 단위 naver-pay 23 · 저장본(스크립트 제거·네트워크 차단) 격리 헤드리스 크롬에서 60,000원 판독·상품 불일치/상한 초과 차단·1회 클릭·중복 차단 확인.
+  **실제 결제 클릭과 그 뒤 화면(비밀번호 창·결과 URL)은 미확인.** 저장본(개인정보 포함)은 저장소에 넣지 않았다.
+
+## 네이버 최종 버튼 자동 클릭 (2026-12-08, 미커밋·미배포)
+
+- 사용자 요청: 네이버도 최종 확인 버튼까지 누르게. 무통장입금 초안(`naverBankPage`·`KKUL_NAVER_BANK` 숨김)은 **삭제**하고 대체했다.
+  이유: 2026-12 공개 번들 확인 결과 신청서에 무통장입금 선택지가 없다 — 결제수단은 네이버페이 화면에서 고른다.
+- 신청서 구조(번들 `RequestFooter`·`SubmitButton`·`ChargeList`): 최종 버튼 `button.RequestFooter__btn_request__*` +
+  `data-click-code="submitbutton.submit"` + `data-tst_submit_click`, 필수 미완료면 `aria-disabled=true`(클릭은 되지만 검증 메시지만).
+  문구 `동의하고 결제하기 / 동의하고 예약금 결제하기 / 동의하고 예약하기 / 동의하고 예약 신청하기`. 누르면 submitBooking →
+  결제 상품은 네이버페이로 이동(인증은 사람), 아니면 `/my/bookings/:id`. 금액은 `ChargeList__price_total > __price > __num`(원가 del, 현장결제분 price_on_site 제외).
+- 구현: `naverFinalPage`(게이트) · `driveNaverFinal`(최대 3분 대기 후 1회, 재클릭 없음) · `reportNaverFinal`(URL만 보고 결과 로그).
+  옵션 기본 off, 켤 때 confirm, **결제 금액 상한 필수**. server body `finalSubmit`+`finalMax` → `--final-submit --final-max`. schedule CLI 도 같은 플래그.
+  보안 확인·필수 입력은 사람이 끝낼 때까지 대기(우회 없음). 결제수단은 건드리지 않는다. `--final-preview` 는 게이트만 확인.
+- 검증: 단위 128(naver-final 28) · guided-ui · naver-ui(격리 헤드리스 :9455) · 실제 Chrome 에 가짜 신청서 HTML 로 게이트·1회 클릭·중복 방지 확인.
+  **로그인한 실신청서에서는 아직 확인 안 함** → 실사용 전 `--final-preview` 로 점검 필요.
+
+## 네이버 예약 점검 (2026-12-04, 미커밋·미배포)
+
+- **네이버가 예약 화면을 CSS 모듈로 바꿔 1.4.0 어댑터가 동작하지 않았다**: `.calendar_month` 등을 못 찾아 "네이버 달력을 찾지 못했습니다"만 반복 → 오픈 때 시간 초과.
+  바뀐 이름 예: `MonthCalendar__root__SrXU5` · `MonthCalendar__unselectable__yGwZ+` · `GridSlotPicker__btn_time__lMKk+`, 선택 표시 `aria-selected` → `aria-pressed`.
+  그대로인 것: `data-click-code`(`calendar.date|time|nextmonth|prevmonth`, `nextbuttonview.request`), Apollo `schedule(...)` 키, 머리글 `12. 9(수)`, `다음` 문구.
+- 수정(`ui/naver-browser.mjs` `naverPage`): 클래스는 `__` 사이 로컬 이름으로 비교 + `data-click-code` 우선, 예전 이름은 대체로 유지.
+  날짜 칸 숫자(`[class*="num"]`)가 위치 계산과 다르면 `blocked` 로 중단. 매진 날짜는 `soldOut` + "매진입니다 — 취소분을 기다립니다"(예전엔 미오픈으로 오표시).
+- `naver-products.json`: 일요일(0)=주말표 09:40…, 월요일(1)=평일표 09:50… 추가 (12/6·12/7 실측). 예전엔 18개 전부 표시.
+- 실측(로그인 없는 격리 헤드리스 크롬, 날짜 칸 외 클릭 없음): 12/4 14시 기준 12/10 까지 열림·12/11 미오픈 → "6일 전 00:00" 규칙과 맞음. 12/5~12/10 전 회차 매진.
+  수정 후 토·일·월·화·목 회차 판독 9개 == 등록표, 매진/미오픈 구분 OK. 테스트: 네이버 단위 40 · naver-ui-test · 전체 120 통과.
+- **아직 못 본 것**: 빈자리가 있는 날짜의 열린 칸·열린 회차 모양(가짜 화면은 실측 구조를 본떠 추정), 회차 선택 후 `aria-pressed=true`·`다음` 활성화,
+  로그인 시 `로그아웃` 표시, 신청서 화면. 무통장입금 초안(`naverBankPage`, 숨김)은 신청서의 옛 클래스(`.section_booking_info` 등)를 써서 지금 화면과 안 맞을 가능성이 크다.
+
+## GitHub 릴리즈 업데이트 기능 (2026-12-01, 미커밋·미배포)
+
+- 방식: 앱 전체 자동 업데이트(electron-updater)는 쓰지 않는다 — macOS 는 ad-hoc 서명이라 Squirrel 검증이 안 되고, Windows 는 포터블 ZIP.
+  대신 **엔진 묶음**(`RUNTIME_FILES` 22개 텍스트, 약 400KB)을 릴리즈 자산 `runtime-X.Y.Z.json` + `.sig`(Ed25519)로 올리면
+  앱이 받아 `userData/updates/`에 두고 다음 시작 때 `runtime/`에 쓴다. 묶음이 없거나 `SHELL_API` 가 더 크면 릴리즈 페이지 안내.
+- 코드: `desktop/update.cjs`(확인·검증·스테이징·`startRuntime` 폴백), `desktop/runtime.cjs`(`RUNTIME_FILES`·`SHELL_API`·`writeBundle`),
+  `desktop/main.cjs`(시작 5초 뒤·6시간마다 확인, 도움말 메뉴), `scripts/runtime-bundle.mjs`(keygen/build/verify, **git 커밋에서만 읽음**), `build.sh` 4단계.
+- **서명 개인키 `.local/update-signing/runtime-ed25519.pem`** (Git 제외). 잃으면 배포된 앱에 엔진 업데이트 불가 → 백업 필요.
+- 검증: 단위 17(desktop) · 전체 112 통과. 복제본에서 실제 Electron 44.3.0 스모크로 ① 1.4.0 이 가짜 API(302 리다이렉트 포함)에서 1.4.1 을 받아 둠
+  ② 다음 실행에 1.4.1 적용(마커 확인) ③ 서명은 맞지만 서버가 죽는 1.4.2 → 기본 엔진 1.4.0 으로 시작, 1.4.2 는 bad·"앱 새로 받기" 안내 ④ 환경 변수 없는 기존 스모크 OK.
+  Windows 실제 실행과 실제 GitHub 릴리즈 경로는 아직 검증하지 않았다.
+- 한계: 받아 둔 엔진이 실패하면 직전에 잘 돌던 받은 엔진이 아니라 앱 내장 엔진으로 돌아간다. 이 기능은 **이 기능이 들어간 앱(1.5.0 예정)부터** 동작한다.
+
 ## 릴리즈 1.4.0 (2026-11-17, GitHub v1.4.0 = f7f954e)
 
 - https://github.com/edw1n1994/kkul-escape/releases/tag/v1.4.0 — ZIP 3종 + SHA256SUMS-1.4.0.txt, 공개 다운로드 재검증 SHA-256 일치, latest.

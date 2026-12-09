@@ -31,8 +31,6 @@ const PORT = Number(process.env.PORT ?? 8899);
 let CDP_PORT = Number(process.env.CDP_PORT || 9222);
 const MAXRUN_LOG = 800;
 const DESKTOP = process.env.DESKTOP_APP === '1';
-// 네이버 무통장입금 예약 확정은 실화면 검증 전 초안이다 → 기본으로 꺼 두고 개발할 때만 KKUL_NAVER_BANK=1 로 켠다
-const NAVER_BANK = process.env.KKUL_NAVER_BANK === '1';
 const browserPort = requested => DESKTOP ? CDP_PORT : Number(requested) || CDP_PORT;
 let browserConnection, browserSequence = 0;
 function ensureBrowser() {
@@ -94,7 +92,6 @@ function pushLine(line) {
 function startPreparedRun(body) {
   if (run.child) return { ok: false, msg: '이미 실행 중입니다. 먼저 [중단] 하세요.' };
   const site = siteOf(body.site).key;
-  if (site === 'naver' && body.bankConfirm === true && !NAVER_BANK) return { ok: false, msg: '무통장입금 예약 확정은 아직 검증 전이라 이 버전에서는 사용할 수 없습니다' };
   if (site === 'naver') {
     try { validateNaverRun({ ...body, dry: body.dry }); } catch (e) { return { ok: false, msg: e.message }; }
   }
@@ -127,7 +124,8 @@ function startPreparedRun(body) {
   // '예약하기' 자동 클릭: 키이스케이프는 opt-in, 단편선은 러너 기본값이 on — 화면에서 끈 경우만 플래그로 넘긴다
   if (body.autoSubmit) args.push('--auto-submit');
   if (site === 'naver' && body.autoSubmit === false) args.push('--no-auto-submit');
-  if (site === 'naver' && body.bankConfirm === true) args.push('--bank-confirm', '--bank-max', String(body.bankMax));
+  // 네이버 최종 '동의하고 결제/예약하기' 1회 — 화면 체크박스(opt-in) + 결제 금액 상한 필수 (validateNaverRun 이 검사)
+  if (site === 'naver' && body.finalSubmit === true) args.push('--final-submit', '--final-max', String(body.finalMax));
   if (site === 'dps' && body.autoSubmit === false) args.push('--no-auto-submit');
   if (site === 'dps' && body.agreeAll === false) args.push('--no-agree-all');   // 약관 전체동의 자동 체크(기본 on) 를 끄는 경우
   if (site === 'dps' && body.paySubmit) args.push('--pay-submit');              // 최종 '결제하기' — 화면 체크박스 전용, 기본 off
@@ -208,7 +206,7 @@ const server = http.createServer(async (req, res) => {
       const cal = site.key === 'keyescape' ? await getCalendar(Number(a.info) || 34).catch(() => null) : null;
       return json(res, 200, {
         desktop: DESKTOP, site: site.key, siteLabel: site.label, captcha: site.captcha, siteNote: site.note,
-        deposit: !!site.deposit, loginRequired: site.login === 'required', naverBank: NAVER_BANK,
+        deposit: !!site.deposit, loginRequired: site.login === 'required',
         flow: site.flow || '', finalButton: site.finalButton || '', finalMeans: site.finalMeans || '', finalAuto: site.finalAuto !== false,
         sites: Object.values(SITES).map((s) => ({
           key: s.key, label: s.label, captcha: s.captcha,

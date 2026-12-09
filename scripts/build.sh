@@ -11,7 +11,8 @@ usage() {
   win   Windows 64비트 ZIP 빌드
 
 Node.js 22 이상과 npm이 필요합니다. mac/all은 Mac에서 실행하세요.
-의존성 설치 → 로컬 테스트 → 빌드 순서로 진행하며 결과는 dist/에 저장합니다.
+의존성 설치 → 로컬 테스트 → 빌드 → 엔진 업데이트 묶음 순서로 진행하며 결과는 dist/에 저장합니다.
+엔진 업데이트 묶음(runtime-X.Y.Z.json·.sig)은 HEAD 커밋 내용으로 만들고 서명 키가 있어야 합니다.
 GitHub 릴리즈 업로드는 수행하지 않습니다.
 EOF
 }
@@ -37,18 +38,23 @@ if [[ "$target" != win && "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 
-printf '\n%s\n' '[1/3] 잠금 파일 기준으로 빌드 의존성을 설치합니다.'
+printf '\n%s\n' '[1/4] 잠금 파일 기준으로 빌드 의존성을 설치합니다.'
 npm ci --include=dev
 
-printf '\n%s\n' '[2/3] 문법과 로컬 테스트를 실행합니다.'
+printf '\n%s\n' '[2/4] 문법과 로컬 테스트를 실행합니다.'
 npm test
 
-printf '\n%s\n' '[3/3] 앱을 빌드합니다.'
+printf '\n%s\n' '[3/4] 앱을 빌드합니다.'
 if [[ "$target" == all || "$target" == mac ]]; then
   npm run build:mac -- --publish never
 fi
 if [[ "$target" == all || "$target" == win ]]; then
   npm run build:win -- --publish never
+fi
+
+printf '\n%s\n' '[4/4] 엔진 업데이트 묶음을 만듭니다 (커밋된 HEAD 기준).'
+if ! node scripts/runtime-bundle.mjs build HEAD; then
+  printf '%s\n' '엔진 업데이트 묶음을 만들지 못했습니다. 앱 ZIP 은 정상이며, 이 릴리즈는 "앱 새로 받기" 안내로만 업데이트됩니다.' >&2
 fi
 
 printf '\n빌드 완료: %s/dist/\n' "$project_root"

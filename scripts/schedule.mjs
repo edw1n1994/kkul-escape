@@ -15,7 +15,8 @@
  *        --auto-submit         제로월드 '예약하기' 자동 클릭 (이미지 코드를 사람이 넣은 뒤 1회, 기본 off)
  *        --no-auto-submit      키이스케이프 '예약하기' 자동 클릭 끄기 (키이스케이프는 기본 on — reCAPTCHA 체크박스 자동,
  *                              문제는 사람, 토큰이 생기면 예약 정보 검증 후 1회 클릭)
- *        --final-submit        신청서형 최종 버튼 자동 1회 (기본 off — 사용자가 명시적으로 요청한 경우에만)
+ *        --final-submit        신청서형·네이버 최종 버튼 자동 1회 (기본 off — 사용자가 명시적으로 요청한 경우에만)
+ *        --final-max 64000     네이버 최종 버튼의 결제 금액 상한(원) — 네이버에서 --final-submit 을 쓸 때 필수
  *        --dry                 슬롯 조회만 (아무것도 누르지 않음)
  *
  * 예약자 이름·연락처는 이 스크립트가 다루지 않는다 — 서버가 ui/local.env(또는 환경변수) 에서 읽는다.
@@ -118,6 +119,12 @@ async function plan() {
   // 키이스케이프는 '예약하기' 자동 클릭이 기본 on (사용자 결정 2026-11-16), 제로월드는 opt-in
   if (site === 'keyescape' ? !A['no-auto-submit'] : (A['auto-submit'] && site === 'zeroworld')) body.autoSubmit = true;
   if (A['final-submit'] && form && env.finalAuto !== false) body.finalSubmit = true;
+  // 네이버: 최종 '동의하고 결제/예약하기' → 네이버페이 '결제하기' 각 1회 — 금액 상한 필수 (서버 validateNaverRun 이 다시 검사)
+  if (A['final-submit'] && site === 'naver') {
+    const max = Number(A['final-max']);
+    if (!Number.isSafeInteger(max) || max <= 0) die('네이버 --final-submit 에는 --final-max <원> (결제 금액 상한) 이 필요합니다');
+    body.autoSubmit = true; body.finalSubmit = true; body.finalMax = max;
+  }
 
   const buyer = buyerReady();
   const warns = [];
@@ -125,7 +132,7 @@ async function plan() {
   if (oi.past || (openAt && Date.parse(openAt) <= Date.now())) warns.push('이미 열린 날짜입니다 — 시작하면 즉시 시도합니다 (남은 자리가 있어야 잡힙니다)');
   if (site !== 'naver' && (!buyer.name || !buyer.hp)) warns.push('예약자 이름/연락처가 ui/local.env(또는 환경변수 KEYESCAPE_NAME/KEYESCAPE_HP) 에 없습니다 — 자동 입력이 비게 됩니다');
   if (site === 'dps' && !buyer.dep) warns.push('단편선 입금자명(KEYESCAPE_DEP) 이 없습니다');
-  if (A['final-submit'] && !form) warns.push('--final-submit 은 신청서형 사이트에서만 쓰입니다 (무시)');
+  if (A['final-submit'] && !form && site !== 'naver') warns.push('--final-submit 은 신청서형 사이트·네이버에서만 쓰입니다 (무시)');
   if (A['final-submit'] && form && env.finalAuto === false) warns.push(`${env.siteLabel} 은 최종 버튼 자동 클릭을 지원하지 않습니다 — 신청서 입력까지만 합니다`);
   if (env.running) warns.push(`UI 서버에 이미 실행 중인 작업이 있습니다 (pid ${env.pid}) — 동시에 1개만 됩니다`);
 
@@ -137,6 +144,7 @@ async function plan() {
     대기_마감: `오픈 후 ${body.deadline}초`,
     참고_시간표: `${ref.date}${ref.same ? '' : ' (같은 요일)'}: ${ref.slots.map((s) => s.time + (ref.same ? (s.open ? '○' : '×') : '')).join(' ') || '없음'}`,
     최종_버튼: form ? (body.finalSubmit ? `'${env.finalButton}' 자동 1회 (opt-in)` : `'${env.finalButton}' 은 사람이 클릭`)
+      : site === 'naver' ? (body.finalSubmit ? `'동의하고 결제/예약하기' → 네이버페이 '결제하기' 각 자동 1회 (opt-in · 금액 상한 ${body.finalMax.toLocaleString('ko-KR')}원 · 결제 비밀번호·인증은 사람)` : "신청서까지 자동 → '동의하고 결제/예약하기'는 사람이 클릭")
       : site === 'keyescape' ? (body.autoSubmit ? "reCAPTCHA 체크박스 자동 → 문제는 사람 → 통과하면 '예약하기' 자동 1회" : "reCAPTCHA 체크박스 자동 → '예약하기'는 사람이 클릭")
         : (body.autoSubmit ? "'예약하기' 자동 (opt-in)" : '자동 제출 없음'),
     예약자_정보: site === 'naver' ? '네이버 계정' : `local.env 이름 ${buyer.name ? '있음' : '없음'} · 연락처 ${buyer.hp ? '있음' : '없음'}`,

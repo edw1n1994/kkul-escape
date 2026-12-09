@@ -45,12 +45,12 @@
     $('verifyLogin').hidden = !(isNaver() || isDps());
     text('accountHelp', isNaver() ? '네이버 계정의 예약자 정보를 사용해요.' : '입력한 이름과 연락처는 이 앱에 저장돼 다음에도 사용할 수 있어요.');
     $('paymentOptions').hidden = !isDps();
-    $('naverBankOptions').hidden = !isNaver() || !S.naverBank;
-    $('naverBankLimit').hidden = !$('naverConfirm').checked;
+    $('naverFinalOptions').hidden = !isNaver();
+    $('naverFinalLimit').hidden = !$('naverFinal').checked;
 
     text('autoHelp', isForm() ? ($('autosub').checked
       ? `시간 버튼·신청서에 이어 최종 ‘${finalBtn()}’까지 자동으로 1회 눌러요. 누르면 ${S.finalMeans || '예약 생성'}이에요.`
-      : `시간 버튼까지 자동으로 누르고 신청서(이름·연락처·인원 등)를 채워요. 최종 ‘${finalBtn()}’${josa(finalBtn(), '은', '는')} ${S.finalMeans || '예약 생성'}이라 직접 눌러 주세요.`) : isNaver() ? (bankOn() ? '무통장입금 예약 확정까지 진행해요. 계좌·입금 기한 확인과 송금은 직접 해 주세요.' : S.naverBank ? '무통장입금 예약 확정까지 자동으로 진행하려면 아래 옵션을 켜 주세요.' : '신청서까지 자동으로 진행해요. 최종 확인·결제는 네이버 화면에서 직접 해 주세요.') : isZw() ? '자동입력방지 코드를 직접 입력하면 예약하기를 눌러요.' : isDps() ? ($('paybtn').checked ? '최종 결제하기까지 자동 클릭하도록 설정되어 있어요.' : '예약하기까지 진행해요. 최종 결제는 직접 확인해 주세요.') : '체크박스는 자동으로 눌러요. 문제가 나오면 직접 풀어 주세요. 인증 후 예약하기를 눌러요.');
+      : `시간 버튼까지 자동으로 누르고 신청서(이름·연락처·인원 등)를 채워요. 최종 ‘${finalBtn()}’${josa(finalBtn(), '은', '는')} ${S.finalMeans || '예약 생성'}이라 직접 눌러 주세요.`) : isNaver() ? (naverFinalOn() ? '신청서의 최종 ‘동의하고 결제/예약하기’와 네이버페이 ‘결제하기’까지 각 1회 눌러요. 결제 비밀번호·인증은 직접 해 주세요.' : '신청서까지 자동으로 진행해요. 최종 버튼까지 누르려면 아래 옵션을 켜 주세요.') : isZw() ? '자동입력방지 코드를 직접 입력하면 예약하기를 눌러요.' : isDps() ? ($('paybtn').checked ? '최종 결제하기까지 자동 클릭하도록 설정되어 있어요.' : '예약하기까지 진행해요. 최종 결제는 직접 확인해 주세요.') : '체크박스는 자동으로 눌러요. 문제가 나오면 직접 풀어 주세요. 인증 후 예약하기를 눌러요.');
     $('wizardBack').disabled = step === 0 || stopping;
     text('wizardBack', running || busy ? '대기 중단' : '이전');
     $('wizardBack').hidden = finished;
@@ -93,14 +93,14 @@
       if (S.site === 'keyescape') await checkLock(true);
     } catch (e) { error(e); } finally { b.disabled = false; sync(); }
   }
-  $('naverConfirm').checked = localStorage.getItem('ke.naver.bankConfirm') === '1';
-  $('naverBankMax').value = localStorage.getItem('ke.naver.bankMax') || '';
-  $('naverConfirm').onchange = () => {
-    if ($('naverConfirm').checked && !confirm('무통장입금 방식과 예약금 상한을 확인한 뒤 예약 확정 버튼을 1회 누릅니다. 필수 약관에 동의하여 예약이 생성되며, 실제 송금은 직접 진행해야 합니다. 켤까요?')) $('naverConfirm').checked = false;
-    if ($('naverConfirm').checked) { localStorage.setItem(autoKey(), '1'); renderSub(); }
-    localStorage.setItem('ke.naver.bankConfirm', $('naverConfirm').checked ? '1' : '0'); renderSub(); sync();
+  $('naverFinal').checked = localStorage.getItem('ke.naver.final') === '1';
+  $('naverFinalMax').value = localStorage.getItem('ke.naver.finalMax') || '';
+  $('naverFinal').onchange = () => {
+    if ($('naverFinal').checked && !confirm(NAVER_FINAL_CONFIRM)) $('naverFinal').checked = false;
+    if ($('naverFinal').checked) { localStorage.setItem(autoKey(), '1'); renderSub(); }
+    localStorage.setItem('ke.naver.final', $('naverFinal').checked ? '1' : '0'); renderSub(); sync();
   };
-  $('naverBankMax').onchange = () => localStorage.setItem('ke.naver.bankMax', $('naverBankMax').value);
+  $('naverFinalMax').onchange = () => localStorage.setItem('ke.naver.finalMax', $('naverFinalMax').value);
   $('enableDeveloper').onclick = () => lockFix().catch(error);
   $('prepareBrowser').onclick = openBrowser; $('showBrowser').onclick = openBrowser;
   $('verifyLogin').onclick = () => checkLogin(true).then(sync).catch(error);

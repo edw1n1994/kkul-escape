@@ -2,11 +2,11 @@
 
 | 위치 | 용도 |
 | --- | --- |
-| `desktop/` | Electron 앱, 아이콘, 앱 시작·패키지 테스트 |
+| `desktop/` | Electron 앱, 아이콘, 앱 시작·패키지 테스트, GitHub 릴리즈 업데이트(`update.cjs`) |
 | `ui/` | 웹 화면, 로컬 서버, 사이트별 예약 엔진 |
 | `ui/tests/` | 예약 검증 테스트와 오프라인 HTML 픽스처 |
 | `ext/`, `unlock.mjs` | 실행 중 사용하는 브라우저 확장·초기화 |
-| `scripts/` | 소스 검사, Docker 실행·검사 도구, 예약 스케줄 CLI(`schedule.mjs`) |
+| `scripts/` | 소스 검사, Docker 실행·검사 도구, 예약 스케줄 CLI(`schedule.mjs`), 엔진 업데이트 묶음·서명(`runtime-bundle.mjs`) |
 | `.claude/skills/reserve-schedule/` | Claude 세션에서 예약 스케줄을 거는 스킬 (`scripts/schedule.mjs` 사용) |
 | `tools/legacy/` | 초기 실험·진단 스크립트와 과거 조사 데이터 |
 | `docs/` | 개발 안내와 Windows 실행 안내 |
@@ -47,8 +47,10 @@ Docker 명령은 루트에서 `docker compose up --build`를 사용합니다.
 컨테이너 내부 진단은 `bash /app/scripts/docker/docker-selftest.sh`입니다.
 Docker 진단은 실제 사이트에 조회 요청을 하므로 오프라인 검사와 별개입니다.
 
-앱 배포에는 `package.json`의 `extraResources`와 `desktop/runtime.cjs`의 허용 목록이
-사용됩니다. 런타임 파일을 추가하면 두 목록을 함께 확인해야 합니다.
+앱 배포에는 `package.json`의 `extraResources`와 `desktop/runtime.cjs`의 허용 목록(`RUNTIME_FILES`)이
+사용됩니다. 런타임 파일을 추가하면 두 목록을 함께 확인해야 합니다. 엔진 업데이트 묶음도 `RUNTIME_FILES`를
+그대로 쓰므로 목록에 없는 파일은 업데이트로 배포되지 않습니다. 업데이트 구조와 릴리즈 절차는
+[desktop/README.md](../desktop/README.md#업데이트)에 있습니다.
 실험 도구·개인 설정·로그는 앱이나 Docker 이미지에 넣지 않습니다.
 
 ## 사이트 어댑터
@@ -57,7 +59,7 @@ Docker 진단은 실제 사이트에 조회 요청을 하므로 오프라인 검
 | --- | --- |
 | `ui/lib.mjs` | 키이스케이프(`www.keyescape.com`) — 예약창 + reservation2 · reCAPTCHA 체크박스 자동 클릭 |
 | `ui/sites.mjs` (제로월드 부분) | 제로월드(`zeroworldkorea.com`) 강남·홍대·다이브 건대(`s_subj=B`) — 자동입력방지 코드는 사람이 입력 |
-| `ui/naver.mjs` | 네이버 예약 단편선(동시대를 씹다) + 무통장입금 게이트 |
+| `ui/naver.mjs` | 네이버 예약(`booking.naver.com` 유형 12) — 신청서까지 자동, 옵션으로 최종 '동의하고 결제/예약하기'와 네이버페이 'N원 결제하기' 각 1회(금액 상한, 인증은 사람) |
 | `ui/rhe.mjs` | 방탈출 토끼굴 홍대(`rabbitholeescape.co.kr`) · 지구별(`지구별.com`) · 플레이33(`play33.kr`) — 같은 제작사 템플릿(`tonySite`). 예약 화면의 시간 버튼을 누르고 신청서를 채운다. 최종 '예약하기'는 사람 클릭(플레이33은 자동 클릭 미지원). 오픈 규칙: 토끼굴·지구별은 공지, 플레이33은 화면 숨은 값 |
 | `ui/pagetoday.mjs` | 오늘의 한 페이지 강남(`page-today.co.kr`) — 예약 API 카탈로그 조회, 화면 버튼으로 03 확인까지 진행 (`예약 확정` 은 사람) |
 | `ui/oasis.mjs` | 오아시스 뮤지엄 홍대(`oasismuseum.com/ticket`) — 날짜 화면 + 마감 목록 조회, 시간 버튼과 정보 입력·동의 (`예약하기` 는 사람) |

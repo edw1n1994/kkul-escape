@@ -16,6 +16,10 @@ export function naverPage({ product, date, time, action = 'read' }) {
     return { ok: true, request: true, msg: '신청서 도착 — 최종 확인·결제는 직접 진행하세요' };
   }
   const visible = e => !!e?.getClientRects().length;
+  // 2026-12: Naver moved to CSS modules (MonthCalendar__unselectable__yGwZ+, aria-pressed). Match classes by their
+  // local name, anchor on data-click-code, and keep the 2026-09 plain class names as a fallback.
+  const hasClass = (e, name) => String(e?.className ?? '').split(/\s+/).some(c => c === name || c.split('__')[1] === name);
+  const pressed = e => e.getAttribute('aria-selected') === 'true' || e.getAttribute('aria-pressed') === 'true' || hasClass(e, 'selected');
   const text = document.body?.innerText || '';
   if (/접속이 지연|요청이 너무 많|비정상적인 접근|잠시 후 다시/.test(text)) return { ...fail('네이버 요청 제한/오류 화면 — 자동 재시도 중단'), blocked: true };
   const login = [...document.querySelectorAll('a,button')].some(e => visible(e) && e.textContent.trim() === '로그아웃');
@@ -23,17 +27,20 @@ export function naverPage({ product, date, time, action = 'read' }) {
   const title = document.title;
   const normalize = s => String(s).replace(/[\s,.]/g, '');
   if (!normalize(title).includes(normalize(product.name))) return fail('상품명 확인 중');
-  const calendar = [...document.querySelectorAll('.calendar_month')].find(visible);
-  const month = calendar?.querySelector('.calendar_title')?.textContent.match(/(\d{4})\.(\d{1,2})/);
+  const calendar = [...document.querySelectorAll('.calendar_month,[class*="MonthCalendar__root"]')].find(visible);
+  const month = calendar?.querySelector('.calendar_title,[class*="MonthCalendar__calendar_title"]')?.textContent.match(/(\d{4})\.(\d{1,2})/);
   if (!month) return fail('네이버 달력을 찾지 못했습니다');
   const monthKey = month[1] + '-' + month[2].padStart(2, '0');
   const first = Date.UTC(Number(month[1]), Number(month[2]) - 1, 1);
   const start = first - new Date(first).getUTCDay() * 86400000;
-  const days = [...calendar.querySelectorAll('.calendar_date')].map((button, i) => ({
+  const days = [...calendar.querySelectorAll('.calendar_date,[data-click-code="calendar.date"]')].map((button, i) => ({
     button, date: new Date(start + i * 86400000).toISOString().slice(0, 10),
-    enabled: !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !/unselectable|disabled/.test(button.className),
-    selected: button.getAttribute('aria-selected') === 'true',
+    num: button.querySelector?.('[class*="num"]')?.textContent.trim(),
+    enabled: !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !hasClass(button, 'unselectable') && !hasClass(button, 'disabled'),
+    selected: pressed(button), soldOut: /매진/.test(button.textContent),
   }));
+  // Cells are mapped to dates by position. If the shown day number disagrees, the layout changed: stop.
+  if (days.some(d => d.num && /^\d+$/.test(d.num) && Number(d.num) !== Number(d.date.slice(8)))) return { ...fail('네이버 달력 배치가 예상과 다릅니다 — 자동 진행 중단'), blocked: true };
   const selectedDate = days.find(d => d.selected)?.date || '';
   const target = days.find(d => d.date === date);
   const timeOf = label => {
@@ -42,10 +49,10 @@ export function naverPage({ product, date, time, action = 'read' }) {
     const hour = m[1] ? Number(m[2]) % 12 + (m[1] === '오후' ? 12 : 0) : Number(m[2]);
     return String(hour).padStart(2, '0') + ':' + m[3];
   };
-  const controls = [...document.querySelectorAll('.time_list .btn_time')].filter(visible).map(button => ({
+  const controls = [...document.querySelectorAll('.time_list .btn_time,[data-click-code="calendar.time"] button')].filter(visible).map(button => ({
     button, time: timeOf(button.textContent),
-    open: !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !button.classList.contains('unselectable') && !/매진|마감/.test(button.textContent),
-    selected: button.getAttribute('aria-selected') === 'true',
+    open: !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !hasClass(button, 'unselectable') && !/매진|마감/.test(button.textContent),
+    selected: pressed(button),
   })).filter(row => row.time);
   // Read only already-loaded public schedule data to distinguish a stale previous-date list.
   const cache = window.__APOLLO_CLIENT__?.cache.extract() || window.__APOLLO_STATE__ || {};
@@ -57,12 +64,12 @@ export function naverPage({ product, date, time, action = 'read' }) {
   // Both locked+selected can coexist before opening. Never use selected alone.
   const loaded = !!target?.enabled && selectedDate === date && !!scheduleEntry && text.includes(header);
   const result = { ok: true, nextRequested: !!window.__NAVER_NEXT_CLICKED, wantTime: time, title, loggedIn: login, date: selectedDate, month: monthKey,
-    dateEnabled: !!target?.enabled, loaded, slots: loaded ? controls.map(({ time, open, selected }) => ({ num: time, time, open, selected })) : [],
-    msg: !target?.enabled ? '선택한 날짜가 아직 열리지 않았습니다' : !loaded ? '회차 로딩 대기' : '' };
+    dateEnabled: !!target?.enabled, soldOut: !!target?.soldOut, loaded, slots: loaded ? controls.map(({ time, open, selected }) => ({ num: time, time, open, selected })) : [],
+    msg: target?.soldOut && !target.enabled ? '선택한 날짜는 매진입니다 — 취소분을 기다립니다' : !target?.enabled ? '선택한 날짜가 아직 열리지 않았습니다' : !loaded ? '회차 로딩 대기' : '' };
   if (action === 'date') {
     if (monthKey !== date.slice(0, 7)) {
-      const button = calendar.querySelector(monthKey < date.slice(0, 7) ? '.btn_next' : '.btn_prev');
-      if (button && !button.disabled && !button.classList.contains('disabled')) { button.click(); return { ...result, changed: true }; }
+      const button = calendar.querySelector(monthKey < date.slice(0, 7) ? '[data-click-code="calendar.nextmonth"],.btn_next' : '[data-click-code="calendar.prevmonth"],.btn_prev');
+      if (button && !button.disabled && !hasClass(button, 'disabled')) { button.click(); return { ...result, changed: true }; }
       return { ...result, changed: false };
     }
     if (target?.enabled && !loaded) { target.button.click(); return { ...result, changed: true }; }
@@ -85,11 +92,20 @@ export function naverPage({ product, date, time, action = 'read' }) {
   return result;
 }
 
-/** Final booking confirmation is opt-in and restricted to a selected bank deposit method. */
-export function naverBankPage({ product, date, time, maxAmount, action = 'read' }) {
+/**
+ * Final '동의하고 결제하기/예약하기' on the request page — opt-in (--final-submit) and clicked at most once.
+ * 2026-12 request page (public bundle): the button is RequestFooter `btn_request` with data-click-code
+ * "submitbutton.submit" and data-tst_submit_click; aria-disabled is true until required fields/agreements are done.
+ * A click submits the booking. Paid items then move to Naver Pay, where payment still needs the user's own
+ * authentication; free/onsite items are booked (or requested) right away. The payment method is never touched here.
+ */
+export function naverFinalPage({ product, date, time, maxAmount, action = 'read' }) {
+  // Kept inside: this function is serialized and evaluated in the page.
+  const CAPTIONS = ['동의하고 결제하기', '동의하고 예약금 결제하기', '동의하고 예약하기', '동의하고 예약 신청하기'];
   const fail = (msg, blocked = false) => ({ ok: false, msg, blocked });
   const visible = e => !!e?.getClientRects().length;
-  const normalize = s => String(s || '').replace(/[\s,.]/g, '');
+  const local = c => c.includes('__') ? c.split('__')[1] : c;
+  const hasClass = (e, name) => String(e?.className ?? '').split(/\s+/).some(c => local(c) === name);
   const url = new URL(location.href), item = new URL(product.url);
   if (url.origin !== item.origin || url.pathname.replace(/\/$/, '') !== item.pathname + '/request') return fail('목표 신청서가 아닙니다. 브라우저에서 예약 결과를 확인하세요.', true);
   const stamp = url.searchParams.get('startDateTime');
@@ -98,52 +114,99 @@ export function naverBankPage({ product, date, time, maxAmount, action = 'read' 
     ? new Date(Date.parse(stamp) + 9 * 3600000).toISOString().slice(0, 16) : stamp.slice(0, 16);
   if (wallTime !== date + 'T' + time) return fail('신청서 날짜·시간이 목표와 다릅니다.', true);
   const body = document.body?.innerText || '';
-  if (/자동입력방지|로봇이 아닙니다|본인인증을 진행|보안 확인을 완료|접속이 지연|요청이 너무 많|비정상적인 접근/.test(body)) return fail('인증 또는 접근 제한 화면입니다. 직접 확인해 주세요.', true);
-  const challenges = [...document.querySelectorAll('iframe,[id*="captcha"],[class*="captcha"]')].filter(visible);
-  if (challenges.some(e => /captcha|sec\.naver/i.test([e.src, e.id, e.className].join(' ')))) return fail('추가 인증을 직접 완료해 주세요.', true);
-  const info = [...document.querySelectorAll('.section_booking_info')].filter(visible);
-  if (info.length !== 1) return fail('예약 내용이 표시되기를 기다립니다.');
-  const infoText = info[0].innerText || '';
-  if (!normalize(infoText + document.title).includes(normalize(product.name))) return fail('신청서 상품명이 목표와 다릅니다.', true);
-  const month = Number(date.slice(5, 7)), day = Number(date.slice(8, 10));
-  const datePattern = new RegExp('(?:^|[^0-9])' + month + '\\s*(?:\\.|월)\\s*' + day + '(?:\\s*(?:\\.|일|\\()|[^0-9]|$)');
-  const hour = Number(time.slice(0, 2)), minute = time.slice(3);
-  const timePattern = new RegExp('(?:^|[^0-9])(?:' + time + '|' + (hour < 12 ? '오전' : '오후') + '\\s*' + (hour % 12 || 12) + ':' + minute + ')(?:[^0-9]|$)');
-  if (!datePattern.test(infoText) || !timePattern.test(infoText)) return fail('화면에 표시된 방문 날짜·시간을 확인할 수 없습니다.');
-  const buttons = [...document.querySelectorAll('a,button')].filter(visible);
-  if (!buttons.some(e => e.textContent.trim() === '로그아웃')) return fail('네이버 로그인 확인이 필요합니다.');
-  const inputs = [...document.querySelectorAll('.booking_form_wrap input:not([type="hidden"]),.booking_form_wrap textarea,.booking_form_wrap select')].filter(visible);
-  if (inputs.some(e => e.required && !e.disabled && !['radio', 'checkbox'].includes(e.type) && (!String(e.value || '').trim() || e.validity?.valid === false))) return fail('필수 예약자 정보를 입력해 주세요.');
-  const unchecked = inputs.filter(e => e.type === 'checkbox' && e.required && !e.checked);
-  if (unchecked.length) return fail('필수 약관 동의를 확인해 주세요.');
-  const radios = [...document.querySelectorAll('input[type="radio"]')].filter(e => visible(e) || [...(e.labels || [])].some(visible));
-  const label = e => [...(e.labels || [])].map(l => l.innerText || l.textContent || '').join(' ').replace(/\s/g, '');
-  const banks = radios.filter(e => /^(?:무통장입금|가상계좌(?:무통장입금)?)$/.test(label(e)) && ['BANK_DEPOSIT', 'VIRTUAL_ACCOUNT'].includes(e.value));
-  if (banks.length !== 1 || !banks[0].name) return fail('무통장입금 결제수단을 확인할 수 없습니다. 다른 결제수단으로 진행하지 않습니다.', true);
-  const bank = banks[0];
-  if (bank.disabled) return fail('무통장입금이 비활성화되어 있습니다.', true);
-  if (!bank.checked) {
-    if (action === 'select-bank') { bank.click(); return { ok: true, selected: true, msg: '무통장입금 선택 반영 대기' }; }
-    return fail('무통장입금 선택을 확인하고 있습니다.');
-  }
-  if (radios.some(e => e !== bank && e.name === bank.name && e.checked)) return fail('결제수단 선택이 모호합니다.', true);
-  const totals = [...document.querySelectorAll('.booking_price_total')].filter(visible);
-  if (totals.length !== 1) return fail('예약금 합계를 확인할 수 없습니다.');
-  const prices = [...(totals[0].innerText || '').matchAll(/([0-9][0-9,]*)\s*원/g)].map(m => Number(m[1].replace(/,/g, '')));
-  if (prices.length !== 1 || !Number.isSafeInteger(prices[0]) || prices[0] <= 0) return fail('예약금이 여러 개이거나 불명확합니다. 직접 확인해 주세요.', true);
-  const amount = prices[0];
-  if (!Number.isSafeInteger(maxAmount) || maxAmount <= 0 || amount > maxAmount) return fail('예약금이 설정한 상한을 초과하거나 상한이 없습니다.', true);
-  const finalButtons = [...document.querySelectorAll('button.btn_request')].filter(visible);
-  if (finalButtons.length !== 1) return fail('최종 확정 버튼을 하나로 확인할 수 없습니다.');
-  const button = finalButtons[0], caption = button.textContent.trim();
-  if (!['동의하고 결제하기', '동의하고 예약하기', '동의하고 예약 신청하기', '동의하고 예약금 결제하기'].includes(caption)) return fail('지원하는 최종 예약 버튼이 아닙니다.', true);
-  if (button.disabled || /disabled/.test(button.className) || button.getAttribute('aria-disabled') === 'true') return fail('최종 확정 버튼이 아직 비활성화되어 있습니다.');
-  const key = 'kkul.naver.bank-confirm:' + product.business + ':' + product.theme + ':' + date + ':' + time;
-  try { if (sessionStorage.getItem(key)) return fail('이미 확정을 요청했습니다. 중복 클릭하지 않습니다.', true); }
+  if (/접속이 지연|요청이 너무 많|비정상적인 접근/.test(body)) return fail('네이버 접근 제한 화면입니다. 직접 확인해 주세요.', true);
+  // Captcha / identity checks are the user's job: wait while they finish it, never solve or bypass it.
+  if (/자동입력방지|자동입력 방지|로봇이 아닙니다|본인인증을 진행|보안 확인을 완료/.test(body)) return fail('보안 확인을 직접 완료해 주세요 — 끝나면 이어서 누릅니다.');
+  if ([...document.querySelectorAll('iframe,[id*="captcha"],[class*="aptcha"]')].filter(visible).some(e => /captcha|sec\.naver/i.test([e.src, e.id, e.className].join(' ')))) return fail('보안 확인을 직접 완료해 주세요 — 끝나면 이어서 누릅니다.');
+  const buttons = [...new Set(document.querySelectorAll('[data-click-code="submitbutton.submit"],[data-tst_submit_click],button.btn_request,button[class*="__btn_request__"]'))].filter(visible);
+  if (buttons.length !== 1) return fail(buttons.length ? '최종 버튼이 여러 개입니다. 직접 확인해 주세요.' : '최종 버튼이 표시되기를 기다립니다.', buttons.length > 1);
+  const button = buttons[0], caption = button.textContent.replace(/\s+/g, ' ').trim();
+  if (!CAPTIONS.includes(caption)) return fail(`지원하는 최종 버튼이 아닙니다('${caption}'). 직접 진행해 주세요.`, true);
+  if (button.disabled || button.getAttribute('aria-disabled') === 'true' || hasClass(button, 'disabled')) return fail('필수 입력·약관 동의를 기다립니다 — 최종 버튼이 아직 비활성화되어 있습니다.');
+  const pay = /결제/.test(caption);
+  // Amount to be paid now: ChargeList `price_total` > `price` > `num` (the struck-through original price is a <del>,
+  // the on-site remainder sits in `price_on_site`). Anything else ambiguous stops the click.
+  const totals = [...document.querySelectorAll('[class*="__price_total__"],.price_total,.booking_price_total')].filter(visible);
+  if (totals.length > 1) return fail('결제 금액 영역이 여러 개입니다. 직접 확인해 주세요.', true);
+  let amount = 0;
+  if (totals.length === 1) {
+    const nums = [...totals[0].querySelectorAll('[class*="__num__"],.num')].filter(e => !e.closest('[class*="price_on_site"],.price_on_site,del'));
+    const texts = nums.length ? nums.map(e => e.textContent) : [...(totals[0].innerText || '').matchAll(/[0-9][0-9,]*\s*원/g)].map(m => m[0]);
+    const prices = texts.map(t => String(t).replace(/[^0-9]/g, '')).filter(Boolean).map(Number);
+    if (prices.length !== 1 || !Number.isSafeInteger(prices[0])) return fail('결제 금액이 여러 개이거나 불명확합니다. 직접 확인해 주세요.', true);
+    amount = prices[0];
+  } else if (pay) return fail('결제 금액이 표시되기를 기다립니다.');
+  if (!Number.isSafeInteger(maxAmount) || maxAmount <= 0) return fail('결제 금액 상한이 없습니다.', true);
+  if (amount > maxAmount) return fail(`결제 금액 ${amount.toLocaleString('ko-KR')}원이 설정한 상한 ${maxAmount.toLocaleString('ko-KR')}원을 넘습니다. 누르지 않습니다.`, true);
+  const key = 'kkul.naver.final:' + product.business + ':' + product.theme + ':' + date + ':' + time;
+  try { if (sessionStorage.getItem(key)) return fail('이미 최종 버튼을 눌렀습니다. 중복 클릭하지 않습니다.', true); }
   catch { return fail('중복 방지 기록을 사용할 수 없습니다.', true); }
-  if (action !== 'confirm') return { ok: true, ready: true, amount, msg: '무통장입금 예약 정보 확인됨' };
+  const info = { caption, amount, pay };
+  if (action !== 'confirm') return { ok: true, ready: true, ...info, msg: '최종 버튼 조건 확인됨' };
   // Record BEFORE the click. A navigation/timeout must never cause resubmission.
   sessionStorage.setItem(key, 'requested');
   button.click();
-  return { ok: true, clicked: true, amount, msg: '무통장입금 예약 확정 1회 요청' };
+  return { ok: true, clicked: true, ...info, msg: `'${caption}' 1회 클릭` };
+}
+
+/**
+ * 네이버페이 주문서(orders.pay.naver.com/order/checkout/…) 의 'N원 결제하기' 게이트. 2026-12-08 실화면 구조:
+ * 상품명 `ProductSummary_name`, 업체 `Merchant_highlight`, 총 주문금액 `ProductPrice_desc-total`,
+ * 버튼 `button[data-nlog-area="order_pay_button"]`(숫자 롤링 애니메이션은 aria-hidden, 실제 금액은 .blind).
+ * 결제수단·포인트·후불결제는 건드리지 않는다 — 이미 선택된 결제수단 그대로. 비밀번호·인증은 사람.
+ */
+export function naverPayPage({ product, maxAmount, action = 'read' }) {
+  const fail = (msg, blocked = false) => ({ ok: false, msg, blocked });
+  const visible = e => !!e?.getClientRects().length;
+  // CSS modules here are `Module_local__hash` (booking.naver.com uses `Module__local__hash`).
+  const local = c => c.replace(/__[^_]+$/, '').replace(/^[^_]+_/, '');
+  const disabledLook = e => String(e?.className ?? '').split(/\s+/).some(c => /(^|-)disabled$/.test(local(c)));
+  const squash = s => String(s ?? '').replace(/\s+/g, '');
+  const won = s => { const d = String(s ?? '').replace(/[^0-9]/g, ''); return d ? Number(d) : NaN; };
+  const one = sel => { const all = [...document.querySelectorAll(sel)].filter(visible); return all.length === 1 ? all[0] : all.length ? 'many' : null; };
+  const url = new URL(location.href);
+  const order = url.pathname.match(/^\/order\/checkout\/[A-Za-z0-9_-]+\/([A-Za-z0-9_-]+)\/?$/);
+  if (url.hostname !== 'orders.pay.naver.com' || !order) return fail('네이버페이 주문서가 아닙니다. 브라우저에서 결제 상태를 확인하세요.', true);
+  const body = document.body?.innerText || '';
+  if (/접속이 지연|요청이 너무 많|비정상적인 접근/.test(body)) return fail('네이버 접근 제한 화면입니다. 직접 확인해 주세요.', true);
+  // The product summary must name the target item (single item order) — names are the Naver item names in naver-products.json.
+  const name = one('[class*="ProductSummary_name__"]');
+  if (!name) return fail('주문 상품이 표시되기를 기다립니다.');
+  if (name === 'many' || squash(name.textContent) !== squash(product.name)) return fail(`주문 상품이 목표('${product.name}')와 다릅니다. 직접 확인해 주세요.`, true);
+  const count = one('[class*="ProductSummary_text-count__"]');
+  if (count && count !== 'many' && !/^총1건$/.test(squash(count.textContent))) return fail('주문 상품이 1건이 아닙니다. 직접 확인해 주세요.', true);
+  const merchant = one('[class*="Merchant_highlight__"]');
+  if (merchant === 'many') return fail('판매자 정보가 여러 개입니다. 직접 확인해 주세요.', true);
+  if (merchant) {
+    const m = squash(merchant.textContent), b = squash(product.branch);
+    if (!m || !b || !(m.includes(b) || b.includes(m))) return fail(`판매자('${merchant.textContent.trim()}')가 목표 지점과 다릅니다. 직접 확인해 주세요.`, true);
+  }
+  const totalEl = one('[class*="ProductPrice_desc-total__"]');
+  if (!totalEl) return fail('총 주문금액이 표시되기를 기다립니다.');
+  if (totalEl === 'many') return fail('총 주문금액이 여러 개입니다. 직접 확인해 주세요.', true);
+  const total = won(totalEl.textContent);
+  if (!Number.isSafeInteger(total) || total <= 0) return fail('총 주문금액이 불명확합니다. 직접 확인해 주세요.', true);
+  if (!Number.isSafeInteger(maxAmount) || maxAmount <= 0) return fail('결제 금액 상한이 없습니다.', true);
+  if (total > maxAmount) return fail(`총 주문금액 ${total.toLocaleString('ko-KR')}원이 설정한 상한 ${maxAmount.toLocaleString('ko-KR')}원을 넘습니다. 누르지 않습니다.`, true);
+  const buttons = [...new Set(document.querySelectorAll('button[data-nlog-area="order_pay_button"],button[class*="SubmitButton_button-pay__"]'))].filter(visible);
+  if (buttons.length !== 1) return fail(buttons.length ? '결제 버튼이 여러 개입니다. 직접 확인해 주세요.' : '결제 버튼이 표시되기를 기다립니다.', buttons.length > 1);
+  const button = buttons[0];
+  const copy = button.cloneNode(true);
+  copy.querySelectorAll('[aria-hidden="true"]').forEach(e => e.remove());
+  const caption = copy.textContent.replace(/\s+/g, ' ').trim();
+  const shown = caption.match(/^([0-9][0-9,]*)\s*원\s*결제하기$/);
+  if (!shown) return fail(`지원하는 결제 버튼이 아닙니다('${caption}'). 직접 결제해 주세요.`, true);
+  const amount = won(shown[1]);
+  // Points may lower what the button charges; it may never exceed the order total.
+  if (!Number.isSafeInteger(amount) || amount > total) return fail('결제 버튼 금액이 총 주문금액과 맞지 않습니다. 직접 확인해 주세요.', true);
+  if (button.disabled || button.getAttribute('aria-disabled') === 'true' || disabledLook(button)) return fail('결제 버튼이 아직 비활성화되어 있습니다.');
+  if (![...document.querySelectorAll('input[name="payment"]')].some(e => e.checked)) return fail('결제수단 선택을 기다립니다 — 직접 선택해 주세요.');
+  const key = 'kkul.naver.pay:' + order[1];
+  try { if (sessionStorage.getItem(key)) return fail('이미 결제하기를 눌렀습니다. 중복 클릭하지 않습니다.', true); }
+  catch { return fail('중복 방지 기록을 사용할 수 없습니다.', true); }
+  const info = { caption, amount, total, pay: true };
+  if (action !== 'confirm') return { ok: true, ready: true, ...info, msg: '결제하기 조건 확인됨' };
+  sessionStorage.setItem(key, 'requested');
+  button.click();
+  return { ok: true, clicked: true, ...info, msg: `'${caption}' 1회 클릭` };
 }

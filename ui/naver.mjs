@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { cdp, cdpList, sleep } from './lib.mjs';
-import { naverPage, naverLoginRead, naverBankPage } from './naver-browser.mjs';
+import { naverPage, naverLoginRead, naverFinalPage, naverPayPage } from './naver-browser.mjs';
 
 const validTime = t => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 export function validNaverDate(date) {
@@ -57,11 +57,13 @@ export function validateNaverRun(args) {
   const givenOpenAt = args['open-at'] || args.openAt;
   const openAt = givenOpenAt ? Date.parse(String(givenOpenAt)) : Date.parse(naverOpenInfo(args.zizum, args.theme, date).openAt);
   if (!Number.isFinite(openAt)) throw new Error('오픈 시각이 올바르지 않습니다');
-  const bankConfirm = args.bankConfirm === true || args['bank-confirm'] === true;
-  const bankMax = Number(args.bankMax ?? args['bank-max']);
-  if (bankConfirm && (!Number.isSafeInteger(bankMax) || bankMax <= 0)) throw new Error('무통장입금 예약금 상한을 원 단위로 입력하세요');
-  if (bankConfirm && (args.autoSubmit === false || args['no-auto-submit'] || args['watch-only'] || args.watchOnly)) throw new Error('무통장입금 확정은 신청서 자동 진행을 켠 경우에만 사용할 수 있습니다');
-  return { product, date, time, openAt, bankConfirm, bankMax };
+  // Final '동의하고 결제/예약하기' — opt-in only, and only with a positive amount cap.
+  const finalSubmit = args.finalSubmit === true || args['final-submit'] === true;
+  const finalPreview = args['final-preview'] === true;
+  const finalMax = Number(args.finalMax ?? args['final-max']);
+  if ((finalSubmit || finalPreview) && (!Number.isSafeInteger(finalMax) || finalMax <= 0)) throw new Error('최종 버튼 결제 금액 상한을 원 단위로 입력하세요');
+  if ((finalSubmit || finalPreview) && (args.autoSubmit === false || args['no-auto-submit'] || args['watch-only'] || args.watchOnly)) throw new Error('최종 버튼 자동 클릭은 신청서 자동 진행을 켠 경우에만 사용할 수 있습니다');
+  return { product, date, time, openAt, finalSubmit, finalPreview, finalMax };
 }
 function productUrl(product, date) {
   const url = new URL(product.url);
@@ -130,7 +132,7 @@ export async function driveNaver({ read, refresh, focus, deadline, auto = true, 
   throw new Error(nextClicked ? '신청서 이동을 확인하지 못했습니다. 중복 클릭하지 않고 종료합니다. 브라우저를 확인하세요.' : '대기 시간 안에 목표 회차가 열리지 않았습니다');
 }
 export async function runNaver(args) {
-  const { product, date, time, openAt, bankConfirm, bankMax } = validateNaverRun(args);
+  const { product, date, time, openAt, finalSubmit, finalPreview, finalMax } = validateNaverRun(args);
   if (args.dry) { console.log('[PREVIEW] ' + JSON.stringify(naverPreview(args.zizum, args.theme, date))); return; }
   const port = Number(args.port || process.env.CDP_PORT || 9222);
   const waitMs = Math.min(600, Math.max(10, Number(args.deadline) || 60)) * 1000;
@@ -155,36 +157,92 @@ export async function runNaver(args) {
         throw e;
       }
     }, refresh, focus: () => timed(c.send('Page.bringToFront')), deadline: Date.now() + waitMs,
-      requestMessage: bankConfirm ? '[READY] 신청서 도착 — 무통장입금 예약 정보 확인 중' : undefined,
+      requestMessage: finalSubmit || finalPreview ? '[READY] 신청서 도착 — 최종 버튼 조건 확인 중' : undefined,
       auto: !args['no-auto-submit'] && !args['watch-only'] && !args['submit-preview'] });
-    if (bankConfirm && arrival === 'request' && !args['submit-preview']) {
-      await driveNaverBank({
-        read: action => timed(c.evaluate(`(${naverBankPage.toString()})(${JSON.stringify({ product, date, time, maxAmount: bankMax, action })})`)),
-        deadline: Date.now() + 15000,
-      });
+    if ((finalSubmit || finalPreview) && arrival === 'request' && !args['submit-preview']) {
       await timed(c.send('Page.bringToFront'));
+      const result = await driveNaverFinal({
+        read: action => timed(c.evaluate(`(${naverFinalPage.toString()})(${JSON.stringify({ product, date, time, maxAmount: finalMax, action })})`)),
+        deadline: Date.now() + FINAL_WAIT_MS, preview: !finalSubmit,
+      });
+      const where = () => timed(c.evaluate('location.href'), 3000);
+      const landed = result?.clicked ? await reportNaverFinal({ where, deadline: Date.now() + 15000, payNext: finalSubmit }) : null;
+      // Same opt-in and amount cap: press the Naver Pay order's 'N원 결제하기' once. Password/auth stays with the user.
+      if (landed === 'pay' && finalSubmit) {
+        await timed(c.send('Page.bringToFront'));
+        let paid;
+        try {
+          paid = await driveNaverFinal({
+            read: action => timed(c.evaluate(`(${naverPayPage.toString()})(${JSON.stringify({ product, maxAmount: finalMax, action })})`)),
+            deadline: Date.now() + PAY_WAIT_MS, tag: 'PAY', what: '결제하기 버튼', checked: '상품·판매자·금액 확인됨',
+          });
+        } catch (e) {
+          throw new Error(`예약 신청은 접수됐지만 결제하기는 누르지 않았습니다 — ${e.message} 결제를 직접 진행하세요(결제하지 않으면 예약이 취소될 수 있습니다).`);
+        }
+        if (paid?.clicked) await reportNaverPay({ where, deadline: Date.now() + 20000 });
+      }
     }
 
   } finally { c.ws.close(); }
 }
 
-// There is no refresh/retry after dispatching a final confirmation, including transport errors.
-export async function driveNaverBank({ read, deadline, now = Date.now, nap = sleep, log = console.log }) {
+// Time on the request page for the user to finish required fields / agreements / a captcha before giving up.
+const FINAL_WAIT_MS = 180000;
+// Time on the Naver Pay order page (it loads slowly and the user may still have to pick a payment method).
+const PAY_WAIT_MS = 90000;
+// There is no refresh/retry after dispatching the final click, including transport errors.
+// The same driver runs the Naver Pay '결제하기' step (tag PAY) — one click, never retried.
+export async function driveNaverFinal({ read, deadline, preview = false, now = Date.now, nap = sleep, log = console.log, tag = 'FINAL', what = '최종 버튼', checked = '상품/일시 확인됨' }) {
+  let lastMsg = '';
   while (now() < deadline) {
     const state = await read('read');
     if (state?.blocked) throw new Error(state.msg);
     if (!state?.ready) {
-      const selected = await read('select-bank');
-      if (selected?.blocked) throw new Error(selected.msg);
-      await nap(150); continue;
+      if (state?.msg && state.msg !== lastMsg) { log(`[${tag}] ` + state.msg); lastMsg = state.msg; }
+      await nap(200); continue;
     }
-    log('[PAYCHECK] 무통장입금 · 예약금 ' + state.amount + '원 · 상품/일시 확인됨');
+    const money = state.amount ? state.amount.toLocaleString('ko-KR') + '원' : '결제 금액 없음';
+    log(`[PAYCHECK] '${state.caption}' · ${money} · ${checked}`);
+    if (preview) { log(`[PREVIEW] ${what} '${state.caption}' 게이트 통과 — 아무것도 누르지 않았습니다`); return state; }
     let result;
     try { result = await read('confirm'); }
-    catch { throw new Error('확정 요청 후 응답이 불명확합니다. 다시 클릭하지 않고 브라우저에서 확인하세요.'); }
-    if (!result?.clicked) throw new Error(result?.msg || '최종 확인 중 상태가 변경되어 중단했습니다.');
-    log('[HANDOFF] 무통장입금 확정을 1회 요청했습니다. 예약 결과와 입금 계좌·기한을 브라우저에서 확인하세요. 실제 송금은 직접 진행합니다.');
+    catch { throw new Error(`${what}을 누른 뒤 응답이 불명확합니다. 다시 클릭하지 않고 브라우저에서 확인하세요.`); }
+    if (!result?.clicked) throw new Error(result?.msg || `${what} 확인 중 상태가 변경되어 중단했습니다.`);
+    log(`[${tag}] '${result.caption}' 1회 클릭 — 다시 누르지 않습니다`);
     return result;
   }
-  throw new Error('무통장입금 예약 정보를 확인하지 못했습니다. 확정 버튼을 누르지 않고 중단합니다.');
+  throw new Error(`${what} 조건이 제한 시간 안에 갖춰지지 않아 누르지 않았습니다. 브라우저에서 직접 진행하세요.`);
+}
+/** Where did the click lead? Only reads the tab URL; never clicks again. */
+export async function reportNaverFinal({ where, deadline, payNext = false, now = Date.now, nap = sleep, log = console.log }) {
+  while (now() < deadline) {
+    let href = '';
+    try { href = String(await where()); } catch { await nap(500); continue; }
+    let u; try { u = new URL(href); } catch { await nap(500); continue; }
+    if (/(^|\.)pay\.naver\.com$/.test(u.hostname) || /order|payment/i.test(u.pathname) && u.hostname !== 'booking.naver.com') {
+      log(payNext ? '[PAYPAGE] 네이버페이 결제 화면으로 이동했습니다 — 결제하기 버튼 조건 확인 중'
+        : '[RESULT] 네이버페이 결제 화면으로 이동했습니다 — 결제(인증·비밀번호)는 직접 진행하세요. 결제하지 않으면 예약이 취소될 수 있습니다');
+      return 'pay';
+    }
+    if (u.hostname === 'booking.naver.com' && /\/my\/bookings\//.test(u.pathname)) {
+      log('[RESULT] 네이버 예약 완료 화면으로 이동했습니다 — 예약 상태(확정/신청)를 브라우저에서 확인하세요');
+      return 'booked';
+    }
+    await nap(500);
+  }
+  log('[RESULT] 클릭 후 화면 이동을 확인하지 못했습니다 — 다시 누르지 않습니다. 브라우저에서 예약 결과를 확인하세요');
+  return 'unknown';
+}
+/** After '결제하기': only watch the tab URL. Naver Pay password / authentication is always the user's. */
+export async function reportNaverPay({ where, deadline, now = Date.now, nap = sleep, log = console.log }) {
+  while (now() < deadline) {
+    let u; try { u = new URL(String(await where())); } catch { await nap(500); continue; }
+    if (!(u.hostname === 'orders.pay.naver.com' && u.pathname.startsWith('/order/checkout/'))) {
+      log(`[RESULT] 결제 처리 화면(${u.hostname}${u.pathname.replace(/\/[A-Za-z0-9_-]{16,}/g, '/…')})으로 이동했습니다 — 결제·예약 결과를 브라우저에서 확인하세요`);
+      return 'moved';
+    }
+    await nap(500);
+  }
+  log('[RESULT] 결제하기를 1회 눌렀습니다 — 네이버페이 비밀번호·인증 창이 떴다면 직접 진행하세요. 다시 누르지 않습니다');
+  return 'auth';
 }

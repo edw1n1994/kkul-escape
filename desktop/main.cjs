@@ -2,11 +2,16 @@ const { app, BrowserWindow, dialog, Menu, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { copyRuntime, browserCandidates } = require('./runtime.cjs');
+const { copyRuntime, writeBundle, browserCandidates } = require('./runtime.cjs');
+const { createUpdater, startRuntime } = require('./update.cjs');
 
 const smoke = process.argv.includes('--desktop-smoke');
-if (smoke) app.setPath('userData', path.join(app.getPath('temp'), `kkul-smoke-${process.pid}`));
-let win, backend, quitting = false, origin;
+if (smoke) app.setPath('userData', process.env.KKUL_SMOKE_DIR || path.join(app.getPath('temp'), `kkul-smoke-${process.pid}`));
+// KKUL_UPDATE_API: 테스트용 가짜 GitHub API 주소. 개발 실행(npm start)과 스모크 검사는 이 값이 있을 때만 업데이트를 쓴다.
+const updateApi = process.env.KKUL_UPDATE_API;
+const updatesEnabled = smoke ? !!updateApi : (app.isPackaged || !!updateApi);
+const UPDATE_INTERVAL = 6 * 60 * 60 * 1000;
+let win, backend, quitting = false, origin, updater, runtimeVersion;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function browserPort() {
@@ -48,10 +53,15 @@ function ensureBrowser() {
   return connecting;
 }
 
-async function start() {
-  const runtime = path.join(app.getPath('userData'), 'runtime');
-  copyRuntime(app.isPackaged ? path.join(process.resourcesPath, 'runtime') : path.join(__dirname, '..'), runtime);
-  const cdpPort = smoke ? 1 : await ensureBrowser();
+function stopBackend() {
+  const child = backend;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  child.kill();
+  return Promise.race([exited, pause(3000)]);
+}
+
+async function launchBackend(runtime, cdpPort) {
   const log = fs.openSync(path.join(app.getPath('userData'), 'desktop.log'), 'a');
   backend = spawn(process.execPath, [path.join(runtime, 'ui/server.mjs')], {
     cwd: path.join(runtime, 'ui'),
@@ -73,6 +83,20 @@ async function start() {
     backend.once('exit', code => { clearTimeout(timer); reject(new Error(`앱 서버가 종료되었습니다 (${code}). 포트 18899 사용 여부와 desktop.log를 확인해 주세요.`)); });
     backend.once('message', msg => { clearTimeout(timer); resolve(msg.port); });
   });
+  return { port };
+}
+
+async function start() {
+  const runtime = path.join(app.getPath('userData'), 'runtime');
+  const cdpPort = smoke ? 1 : await ensureBrowser();
+  const started = await startRuntime({
+    updater, runtimeDir: runtime, appVersion: app.getVersion(), copyRuntime, writeBundle,
+    bundledDir: app.isPackaged ? path.join(process.resourcesPath, 'runtime') : path.join(__dirname, '..'),
+    launch: () => launchBackend(runtime, cdpPort), stop: stopBackend,
+  });
+  const { port } = started;
+  runtimeVersion = started.runtimeVersion;
+  buildMenu();
   origin = `http://127.0.0.1:${port}`;
   backend.on('exit', () => { if (!quitting) { dialog.showErrorBox('서버 종료', '앱 서버가 종료되었습니다. 앱을 다시 실행해 주세요.'); app.quit(); } });
   win = new BrowserWindow({ width: 1280, height: 900, minWidth: 900, minHeight: 650,
@@ -96,21 +120,93 @@ async function start() {
   if (smoke) {
     const result = await win.webContents.executeJavaScript(`(async () => { await setSite('naver'); const recovery = await fetch('/api/browser/reconnect', { method: 'POST' }).then(r => r.json()); return { browserRecovered: recovery.ok && recovery.port === 1, title: document.title, inputs: document.querySelectorAll('input').length, nodeExposed: typeof require !== 'undefined', naverTheme: document.getElementById('theme').value }; })()`);
     if (!result.browserRecovered || !result.title || !result.inputs || result.nodeExposed || result.naverTheme !== '6627331') throw new Error('화면 검증 실패: ' + JSON.stringify(result));
+    result.runtimeVersion = runtimeVersion;
+    if (started.failedVersion) result.failedVersion = started.failedVersion;
+    if (updater) result.update = await updater.check(runtimeVersion);
     console.log('DESKTOP_SMOKE_OK ' + JSON.stringify(result));
     app.quit();
-  } else { win.show(); }
+  } else {
+    win.show();
+    if (started.failedVersion) dialog.showMessageBox(win, { type: 'warning', message: `받아 둔 새 버전 ${started.failedVersion} 이 시작되지 않아 기본 버전으로 실행했습니다.`, detail: '이 버전은 다시 적용하지 않습니다. 다음 버전이 나오면 다시 안내합니다.' });
+    if (updater) {
+      setTimeout(() => checkForUpdates(false), 5000);
+      setInterval(() => checkForUpdates(false), UPDATE_INTERVAL).unref();
+    }
+  }
+}
+
+// Asks the running server whether a reservation is waiting or being prepared.
+async function reservationBusy() {
+  try {
+    const log = await fetch(`${origin}/api/log`, { signal: AbortSignal.timeout(2000) }).then(r => r.json());
+    return !!(log.running || log.preparing);
+  } catch { return false; }
+}
+
+let checking = false;
+async function checkForUpdates(manual) {
+  if (!updater || checking || quitting) return;
+  checking = true;
+  try {
+    const result = await updater.check(runtimeVersion);
+    if (result.status === 'latest' || result.status === 'none') {
+      if (manual) await dialog.showMessageBox(win, { type: 'info', message: '최신 버전을 사용하고 있습니다.', detail: `현재 버전 ${runtimeVersion}${result.reason ? `\n${result.reason}` : ''}` });
+      return;
+    }
+    // 자동 확인은 같은 안내를 한 번만 띄운다.
+    const notice = `${result.version}:${result.status}`;
+    if (!manual && updater.state().notified === notice) return;
+    updater.update({ notified: notice });
+    if (result.status === 'staged') {
+      const busy = await reservationBusy();
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'info', buttons: ['지금 재시작', '나중에'], defaultId: busy ? 1 : 0, cancelId: 1,
+        message: `새 버전 ${result.version} 을 받아 두었습니다.`,
+        detail: (busy ? '지금 예약 대기가 진행 중입니다. 재시작하면 대기가 중단됩니다.\n' : '')
+          + `현재 ${runtimeVersion} → ${result.version}. '나중에'를 누르면 다음에 앱을 실행할 때 적용됩니다. 예약용 브라우저는 그대로 유지됩니다.`,
+      });
+      if (response === 0) { app.relaunch(); app.quit(); }
+    } else if (result.status === 'full') {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'info', buttons: ['다운로드 페이지 열기', '나중에'], defaultId: 0, cancelId: 1,
+        message: `새 버전 ${result.version} 이 있습니다.`,
+        detail: `이 버전은 앱을 새로 받아 교체해야 합니다.${result.reason ? `\n(${result.reason})` : ''}\n현재 ${runtimeVersion}`,
+      });
+      if (response === 0) shell.openExternal(result.page);
+    }
+  } catch (err) {
+    if (manual) await dialog.showMessageBox(win, { type: 'warning', message: '업데이트를 확인하지 못했습니다.', detail: err.message });
+  } finally { checking = false; }
+}
+
+function buildMenu() {
+  const version = runtimeVersion || app.getVersion();
+  const engineNewer = runtimeVersion && runtimeVersion !== app.getVersion();
+  if (process.platform === 'darwin') app.setAboutPanelOptions({ applicationVersion: version, ...(engineNewer && { version: `앱 ${app.getVersion()}` }) });
+  const help = [{ label: '앱 데이터 폴더 열기', click: () => shell.openPath(app.getPath('userData')) }];
+  if (updater) help.push({ type: 'separator' }, { label: `업데이트 확인… (현재 ${version})`, click: () => checkForUpdates(true) });
+  if (updater && engineNewer) help.push({
+    label: `기본 버전(${app.getVersion()})으로 되돌리기`,
+    click: async () => {
+      const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['되돌리고 재시작', '취소'], defaultId: 1, cancelId: 1,
+        message: `받아 둔 버전 ${runtimeVersion} 을 지우고 ${app.getVersion()} 으로 되돌릴까요?`, detail: '진행 중인 예약 대기는 중단됩니다. 이 버전은 다시 받지 않고, 다음 버전이 나오면 다시 안내합니다.' });
+      if (response === 0) { updater.markBad(runtimeVersion, '사용자가 되돌림'); app.relaunch(); app.quit(); }
+    },
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ label: '예약도우미', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
+    { label: '편집', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
+    { label: '보기', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
+    { label: '도움말', submenu: help },
+  ]));
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   app.whenReady().then(async () => {
-    Menu.setApplicationMenu(Menu.buildFromTemplate([
-      ...(process.platform === 'darwin' ? [{ label: '예약도우미', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
-      { label: '편집', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
-      { label: '보기', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
-      { label: '도움말', submenu: [{ label: '앱 데이터 폴더 열기', click: () => shell.openPath(app.getPath('userData')) }] },
-    ]));
+    if (updatesEnabled) updater = createUpdater({ userData: app.getPath('userData'), appVersion: app.getVersion(), ...(updateApi && { apiBase: updateApi }) });
+    buildMenu();
     await start();
   }).catch(err => { if (smoke) console.error(err); else dialog.showErrorBox('실행할 수 없습니다', err.message); process.exitCode = 1; app.quit(); });
   app.on('window-all-closed', () => app.quit());

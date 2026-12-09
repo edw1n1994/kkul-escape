@@ -45,6 +45,33 @@ macOS는 한글 이름으로 인한 시작 충돌을 막기 위해 `build.mac.ex
 
 `electron . --desktop-smoke`는 실제 예약 사이트·예약 브라우저를 열지 않고, 임시 데이터 폴더와 임의 포트에서 앱 화면 로딩 및 Node 격리를 검사합니다. 화면의 초기 조회 요청은 기존 UI 동작대로 발생할 수 있지만 예약 실행은 하지 않습니다.
 
+## 업데이트
+
+앱은 GitHub 최신 릴리즈(`edw1n1994/kkul-escape`)를 시작 5초 뒤와 6시간마다 확인합니다.
+**도움말 → 업데이트 확인…**으로 직접 확인할 수도 있습니다. 같은 안내는 자동으로 한 번만 띄웁니다.
+
+| 릴리즈 상태 | 앱 동작 |
+| --- | --- |
+| 엔진 묶음(`runtime-X.Y.Z.json`·`.sig`)이 있고 서명이 맞음 | 백그라운드로 받아 둔 뒤 "지금 재시작 / 나중에"를 묻는다. 나중에를 고르면 다음 실행 때 적용 |
+| 엔진 묶음이 없거나, 서명이 틀리거나, 앱 본체(셸)가 바뀜 | "다운로드 페이지 열기"로 릴리즈 페이지를 연다. 사용자가 ZIP을 받아 교체 |
+
+- 엔진 묶음은 `desktop/runtime.cjs`의 허용 목록 파일(화면·예약 엔진 22개, 약 400KB)입니다. 앱 본체(Electron·`desktop/*.cjs`)는 바꾸지 않으므로 macOS 서명·Windows 설치 없이 적용됩니다.
+- 받은 묶음은 앱 데이터 폴더의 `updates/`에 두고 앱을 시작할 때마다 Ed25519 서명을 다시 확인한 뒤 `runtime/`에 씁니다. `zw-open-times.json`처럼 앱이 익힌 값은 덮어쓰지 않습니다.
+- 받아 둔 엔진으로 서버가 시작되지 않으면 앱에 들어 있는 기본 엔진으로 다시 시작하고, 그 버전은 다시 적용하지 않습니다. 시작은 되지만 동작이 이상하면 **도움말 → 기본 버전으로 되돌리기**를 씁니다.
+- 예약 대기 중에는 "지금 재시작"을 기본값으로 두지 않습니다. 재시작해도 예약용 브라우저는 유지됩니다.
+- 개발 실행(`npm start`)과 `--desktop-smoke`는 `KKUL_UPDATE_API`(가짜 GitHub API 주소)를 줄 때만 업데이트를 확인합니다. 스모크에서 `KKUL_SMOKE_DIR`로 데이터 폴더를 고정하면 "받기 → 다음 실행 때 적용"을 두 번 실행으로 검사할 수 있습니다.
+
+### 릴리즈 절차 (엔진 업데이트 포함)
+
+1. 서명 키는 처음 한 번만 만듭니다: `node scripts/runtime-bundle.mjs keygen` → `.local/update-signing/runtime-ed25519.pem`.
+   공개키는 `desktop/update.cjs`의 `PUBLIC_KEY`에 들어 있습니다. **개인키를 잃으면 이미 배포된 앱에 엔진 업데이트를 보낼 수 없으므로** 따로 백업합니다. 키를 바꾸면 그 전 앱들은 "앱 새로 받기" 안내만 받습니다.
+2. `package.json` 버전을 올리고 커밋합니다. `main.cjs`↔`server.mjs` 계약(환경 변수·IPC 메시지)이나 Electron 버전을 바꿨다면 `desktop/runtime.cjs`의 `SHELL_API`도 올립니다. 그러면 이전 앱은 엔진만 받지 않고 앱 새로 받기를 안내받습니다.
+3. 깨끗한 worktree에서 `./scripts/build.sh all`. 마지막 단계가 `dist/runtime-X.Y.Z.json`과 `.sig`를 만듭니다. 묶음은 작업 폴더가 아니라 **HEAD 커밋 내용**으로 만듭니다.
+   따로 만들 때는 `node scripts/runtime-bundle.mjs build [ref]`, 확인은 `node scripts/runtime-bundle.mjs verify dist/runtime-X.Y.Z.json`.
+4. GitHub 릴리즈 `vX.Y.Z`(태그와 `package.json` 버전이 같아야 함)에 ZIP 3종·체크섬과 함께 `runtime-X.Y.Z.json`·`runtime-X.Y.Z.json.sig`를 올리고 latest로 지정합니다. 초안·사전 릴리즈는 확인 대상이 아닙니다.
+
+새 런타임 파일을 추가할 때는 `RUNTIME_FILES`와 `package.json`의 `extraResources`를 함께 고칩니다. 엔진 묶음에는 `unlock.mjs`, `ext/*.js`, `ui/*.mjs|json`, `ui/public/*.html|js|css` 텍스트 파일만 들어갈 수 있으며, 그 밖의 위치·형식이 필요하면 `SHELL_API`를 올려 앱 새로 받기로 배포합니다.
+
 ## 예약 브라우저 연결 복구
 
 앱은 예약 실행 전에 전용 Chrome/Edge 연결을 확인하고, 닫혔으면 다시 실행해 새 포트를 사용합니다.
