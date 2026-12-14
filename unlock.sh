@@ -20,9 +20,9 @@ URL="${1:-${KEYESCAPE_URL:-https://www.keyescape.com/reservation1.php?zizum_num=
 UP=http://127.0.0.1:$PORT/json/version
 
 if ! curl -sf --max-time 3 "$UP" >/dev/null 2>&1; then
-  echo "· 격리 크롬 기동 중 (프로필: ${KEYESCAPE_PROFILE:-/tmp/keyescape-chrome-profile})"
+  . "$DIR/scripts/chrome-profile.sh"   # PROFILE: 재부팅 뒤에도 남는 프로필
+  echo "· 격리 크롬 기동 중 (프로필: $PROFILE)"
   # open(LaunchServices) 으로 띄우면 이 셸이 종료돼도 창이 같이 죽지 않는다
-  PROFILE="${KEYESCAPE_PROFILE:-/tmp/keyescape-chrome-profile}"
   open -na "Google Chrome" --args \
     --user-data-dir="$PROFILE" \
     --remote-debugging-port="$PORT" \

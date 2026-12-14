@@ -179,11 +179,27 @@ async function checkForUpdates(manual) {
   } finally { checking = false; }
 }
 
+// Opens the Google sign-in page in the booking browser. Signing in is done by the user.
+async function openGoogleLogin() {
+  try {
+    const port = await ensureBrowser();
+    const res = await fetch(`http://127.0.0.1:${port}/json/new?https://accounts.google.com/`, { method: 'PUT', signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error(`예약용 브라우저가 새 탭을 열지 못했습니다 (HTTP ${res.status}).`);
+    const { id } = await res.json();
+    if (id) await fetch(`http://127.0.0.1:${port}/json/activate/${id}`, { signal: AbortSignal.timeout(3000) }).catch(() => {});
+    await dialog.showMessageBox(win, { type: 'info', message: '예약용 브라우저에 Google 로그인 화면을 열었습니다.',
+      detail: '예약용 브라우저 창에서 직접 로그인하세요. 한 번 로그인하면 앱을 다시 켜도 유지됩니다.\n이 브라우저의 프로필(booking-browser 폴더)은 지우지 말고 계속 쓰세요.' });
+  } catch (err) {
+    await dialog.showMessageBox(win, { type: 'warning', message: 'Google 로그인 화면을 열지 못했습니다.', detail: `${err.message}\n예약용 브라우저 주소창에 accounts.google.com 을 직접 입력해도 됩니다.` });
+  }
+}
+
 function buildMenu() {
   const version = runtimeVersion || app.getVersion();
   const engineNewer = runtimeVersion && runtimeVersion !== app.getVersion();
   if (process.platform === 'darwin') app.setAboutPanelOptions({ applicationVersion: version, ...(engineNewer && { version: `앱 ${app.getVersion()}` }) });
   const help = [{ label: '앱 데이터 폴더 열기', click: () => shell.openPath(app.getPath('userData')) }];
+  if (!smoke) help.push({ label: '예약용 브라우저에서 Google 로그인 열기…', click: openGoogleLogin });
   if (updater) help.push({ type: 'separator' }, { label: `업데이트 확인… (현재 ${version})`, click: () => checkForUpdates(true) });
   if (updater && engineNewer) help.push({
     label: `기본 버전(${app.getVersion()})으로 되돌리기`,

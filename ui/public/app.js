@@ -500,6 +500,10 @@ async function lockFix() {
     }
     readLockStatus(d);
     logLine({ t: 'UI', line: '[UNLOCK] ' + S.unlock.message });
+    if (d.googleLogin) {
+      logLine({ t: 'UI', line: '[GOOGLE] 예약용 브라우저에 로그인 탭을 열었습니다' });
+      alert('예약용 브라우저에 Google 로그인 탭을 열었습니다.\n그 창에서 직접 로그인해 주세요. 한 번만 하면 유지됩니다.');
+    }
   } catch {
     updateLock('error', '개발자모드 활성화 실패');
   } finally {

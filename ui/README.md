@@ -404,6 +404,22 @@ CDP_PORT=9333 sh preflight.sh --fix   # 다른 크롬 인스턴스에 대해
 | UI 서버 | `:8899` 응답 | `node server.mjs` 백그라운드 기동 |
 | **DevTools 차단 3종** | 탭별 `devtoolsDetector` 더미 / `contextmenu` 미preventDefault / `onkeydown` 미등록 (+검은 화면 여부) | `../unlock.mjs` 로 **재주입** (멱등) |
 
+### 예약용 크롬 프로필
+
+격리 크롬의 프로필 기본 위치는 `~/.kkul-escape/chrome-profile` 이다(`scripts/chrome-profile.sh`).
+재부팅 뒤에도 남으므로 사이트 로그인·쿠키·사용 기록이 이어진다. 예전 기본값 `/tmp/keyescape-chrome-profile` 이
+남아 있고 쓰는 크롬이 없으면 처음 한 번 새 위치로 옮긴다. `KEYESCAPE_PROFILE` 을 주면 그 경로를 그대로 쓴다.
+
+```sh
+./setup.sh --google-login   # 이 프로필의 크롬에 Google 로그인 화면을 연다. 로그인은 직접, 한 번만.
+```
+
+데스크톱 앱은 **도움말 → 예약용 브라우저에서 Google 로그인 열기…** 로 같은 화면을 연다(프로필은 앱 데이터의 `booking-browser/`).
+
+개발자도구 차단 해제(`unlock.mjs` — `./unlock.sh`, `preflight.sh --fix`, 앱의 **개발자모드 활성화**)를 실행할 때도,
+그 크롬에 Google 로그인이 없으면 로그인 탭을 하나 연다. 로그인 쿠키가 있는지만 확인하며, 이미 로그인했거나
+로그인 탭이 열려 있으면 열지 않는다. 헤드리스 크롬에서는 열지 않는다. 끄려면 `--no-google-login` 또는 `KE_GOOGLE_LOGIN_TAB=0`.
+
 차단 상태 판독은 `node unlock-status.mjs [port]` 가 단독으로 해도 됩니다 (읽기 전용, 주입 없음).
 출력 예:
 

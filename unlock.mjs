@@ -2,7 +2,7 @@
 /**
  * keyescape.com 개발자도구 차단 해제 (멱등 · 재실행 안전)
  *
- *   node unlock.mjs [URL] [--quiet]
+ *   node unlock.mjs [URL] [--quiet] [--reload] [--no-google-login]
  *
  * 하는 일
  *   1) CDP(기본 9222) 접속. 크롬이 없어 접속 안 되면 호출자가 tools/legacy/start.sh 로 기동한다.
@@ -12,6 +12,8 @@
  *        - Page.addScriptToEvaluateOnNewDocument : 이후 이동/새로고침 시 "사이트 스크립트 실행 전" 주입
  *        - Runtime.evaluate                      : 현재 이미 열려 있는 문서에 즉시 적용
  *   4) 해제 상태 검증 출력 (디텍터 더미 / 우클릭 / F12 차단기)
+ *   5) 이 크롬 프로필에 Google 로그인이 없으면 로그인 화면 탭을 하나 연다. 로그인은 사람이 직접 한다.
+ *      끄기: --no-google-login 또는 KE_GOOGLE_LOGIN_TAB=0  (헤드리스 크롬에서는 열지 않는다)
  *
  * 차단 3종에 대한 대응 (ext/inject.js):
  *   - window.devtoolsDetector 를 더미 객체로 선점  → 감지 자체가 무동작 (DevTools 열어도 검은화면 안 됨)
@@ -130,6 +132,25 @@ for (const t of pages) {
   say(`   우클릭          : ${s.ctxOpen ? 'O (검사 가능)' : 'X'}`);
   say(`   F12/단축키      : ${s.keyBlock}`);
 }
+/* ---------- 5) Google 로그인 탭 ---------- */
+// 로그인 쿠키가 있는지만 보고 값은 쓰지 않는다. 실패해도 해제 결과(종료코드)에는 영향을 주지 않는다.
+async function googleLoginTab() {
+  const mode = process.argv.includes('--no-google-login') ? '0' : process.env.KE_GOOGLE_LOGIN_TAB;
+  if (mode === '0') return '끔';
+  // KE_GOOGLE_LOGIN_TAB=1 은 헤드리스에서도 연다(검사용)
+  if (mode !== '1' && /Headless/i.test(`${ver.Browser} ${ver['User-Agent']}`)) return '헤드리스 — 열지 않음';
+  const { cookies } = await bc.send('Storage.getCookies', {}, 5000);
+  const signedIn = cookies.some((k) => /(^|\.)google\.com$/i.test(k.domain) && ['SID', '__Secure-1PSID', 'SAPISID'].includes(k.name));
+  if (signedIn) return '로그인됨';
+  const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+  if (list.some((t) => t.type === 'page' && /^https:\/\/accounts\.google\.com\//i.test(t.url))) return '로그인 탭이 이미 열려 있음';
+  await bc.send('Target.createTarget', { url: 'https://accounts.google.com/' });
+  // --quiet 에서도 찍는다: UI 서버가 이 줄을 보고 사용자에게 알린다.
+  console.log('[GOOGLE] 로그인 탭을 열었습니다 — 예약용 브라우저에서 직접 로그인해 주세요 (한 번만 하면 유지됩니다)');
+  return '로그인 없음 → 로그인 탭을 열었음';
+}
+say(`Google 로그인          : ${await googleLoginTab().catch((e) => '확인 못 함 (' + String(e.message).slice(0, 60) + ')')}`);
+
 if (bext === 'ok') say('참고  확장 설치 상태에서는 새로고침/이동 후에도 계속 해제된 채로 유지됩니다.');
 else say('참고  이 탭을 새로고침하면 사이트 차단기가 다시 설치될 수 있습니다. 해제 후 다시 실행하세요.');
 say('검증   F12 로 DevTools 열기 + 페이지 우클릭 → "검사" 활성 + Console 에서 window.devtoolsDetector 확인');

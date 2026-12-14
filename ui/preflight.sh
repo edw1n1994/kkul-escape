@@ -13,7 +13,7 @@
 #   6) DevTools 차단 3종     : 디텍터 더미 / 우클릭 / F12  ← keyescape 탭이 있을 때만
 #
 # --fix 동작
-#   CDP 없으면   : ../unlock.sh 가 격리 크롬(/tmp/keyescape-chrome-profile) 을 띄우고 주입
+#   CDP 없으면   : ../unlock.sh 가 격리 크롬(~/.kkul-escape/chrome-profile) 을 띄우고 주입
 #   탭은 있는데 차단이면 : ../unlock.mjs 로 재주입 (멱등, 새로고침 후에도 재실행 안전)
 #   UI 서버 없으면       : node server.mjs 를 백그라운드로 기동
 set -u
@@ -21,6 +21,9 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 PORT="${PORT:-8899}"
 CDP_PORT="${CDP_PORT:-9222}"
 FIX=0; for a in "$@"; do [ "$a" = "--fix" ] && FIX=1; done
+# 프로필 경로(PROFILE). --fix 가 아니면 아무것도 옮기지 않는다.
+KE_PROFILE_READONLY=$(( 1 - FIX ))
+. "$DIR/../scripts/chrome-profile.sh"
 FAIL=0
 ok()   { printf '  \033[32m✔\033[0m %-16s %s\n' "$1" "$2"; }
 warn() { printf '  \033[33m!\033[0m %-16s %s\n' "$1" "$2"; }
@@ -66,7 +69,7 @@ if ! curl -sf --max-time 3 "http://127.0.0.1:${CDP_PORT}/json/version" >/dev/nul
       done
       if [ -n "$BIN" ]; then
         warn "CDP :$CDP_PORT" "없음 → $BIN 을 격리 프로필로 기동"
-        nohup "$BIN" --user-data-dir="${KEYESCAPE_PROFILE:-/tmp/keyescape-chrome-profile}" \
+        nohup "$BIN" --user-data-dir="$PROFILE" \
           --remote-debugging-port="$CDP_PORT" --no-first-run --no-default-browser-check \
           ${CHROME_ARGS:---headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage} \
           >/tmp/ke-chrome.log 2>&1 </dev/null &
@@ -83,7 +86,7 @@ if ! curl -sf --max-time 3 "http://127.0.0.1:${CDP_PORT}/json/version" >/dev/nul
   if curl -sf --max-time 3 "http://127.0.0.1:${CDP_PORT}/json/version" >/dev/null 2>&1; then
     ok "CDP :$CDP_PORT" "기동됨"
   else
-    bad "CDP :$CDP_PORT" "응답 없음 — 예약 실행 불가(조회만). 같은 프로필 점유 시 pkill -f -- '--user-data-dir=/tmp/keyescape-chrome-profile'"
+    bad "CDP :$CDP_PORT" "응답 없음 — 예약 실행 불가(조회만). 같은 프로필 점유 시 pkill -f -- '--user-data-dir=$PROFILE'"
   fi
 else
   BR=$(curl -s --max-time 3 "http://127.0.0.1:${CDP_PORT}/json/version" | tr -d '\n' | sed -E 's/.*"Browser": ?"([^"]+)".*/\1/')

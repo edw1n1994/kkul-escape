@@ -6,6 +6,7 @@
 #   ./setup.sh --stop          UI 서버/예약 프로세스만 종료 (크롬은 유지)
 #   ./setup.sh --stop --chrome 크롬까지 종료 (booking.naver 탭이 있으면 거부 = 다른 예약 보호)
 #   ./setup.sh --with-node     Node 없고 brew 있으면 brew install node 시도
+#   ./setup.sh --google-login  예약용 크롬 프로필에 Google 로그인 화면을 연다 (로그인은 직접, 한 번만)
 #   PORT=9000 CDP_PORT=9333 ./setup.sh    포트 지정 (네이버 작업과 병렬 시 격리 권장)
 #
 # Windows 는 setup.bat (또는 setup.ps1) 을 사용하세요.
@@ -15,21 +16,24 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 UI="$ROOT/ui"
 PORT="${PORT:-8899}"
 CDP_PORT="${CDP_PORT:-9222}"
-PROFILE="${KEYESCAPE_PROFILE:-/tmp/keyescape-chrome-profile}"
 URL="${KEYESCAPE_URL:-https://www.keyescape.com/reservation1.php}"
 CDP=http://127.0.0.1:${CDP_PORT}
 UIURL=http://127.0.0.1:${PORT}
-CHECK=0 STOP=0 KILLCHROME=0 WITHNODE=0
+CHECK=0 STOP=0 KILLCHROME=0 WITHNODE=0 GLOGIN=0
 for a in "$@"; do
   case "$a" in
     --check) CHECK=1 ;;
     --stop) STOP=1 ;;
     --chrome) KILLCHROME=1 ;;
     --with-node) WITHNODE=1 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --google-login) GLOGIN=1 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo " 모르는 옵션: $a (사용법: ./setup.sh --help)"; exit 64 ;;
   esac
 done
+# 프로필 경로(PROFILE). --check / --stop 은 아무것도 옮기지 않는다.
+KE_PROFILE_READONLY=$(( CHECK | STOP ))
+. "$ROOT/scripts/chrome-profile.sh"
 N=0
 step() { N=$((N+1)); printf '\n\033[1m[%d] %s\033[0m\n' "$N" "$1"; }
 ok()   { printf '    \033[32m✔\033[0m %s\n' "$1"; }
@@ -107,6 +111,21 @@ launch_chrome() {
     disown 2>/dev/null || true
   fi
 }
+
+# ---------- Google 로그인 모드 ----------
+# 같은 프로필의 크롬이 이미 떠 있으면 그 창에 새 탭으로 열리고, 없으면 평소와 같은 옵션으로 띄운다.
+if [ "$GLOGIN" = 1 ]; then
+  step "예약용 크롬 프로필에 Google 로그인"
+  [ -n "$CHROME_BIN" ] || exit 1
+  info "프로필: $PROFILE"
+  if up "$CDP/json/version" && ! ps -axo command 2>/dev/null | grep -F -- "--remote-debugging-port=$CDP_PORT" | grep -qF -- "--user-data-dir=$PROFILE"; then
+    warn "CDP :$CDP_PORT 는 다른 프로필의 크롬이 쓰고 있습니다. 예약은 그 크롬에서 진행되므로 로그인도 그 창에서 해야 합니다."
+  fi
+  URL='https://accounts.google.com/' launch_chrome
+  ok "로그인 화면을 열었습니다 — 열린 크롬 창에서 직접 로그인하세요 (한 번만 하면 유지됩니다)"
+  info "이 프로필은 지우지 말고 계속 쓰세요. 로그인과 사용 기록이 쌓인 브라우저로 남습니다."
+  exit 0
+fi
 
 # ---------- 3) CDP ----------
 step "CDP(원격 디버깅) 포트"

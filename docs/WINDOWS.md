@@ -101,7 +101,7 @@ CDP 를 아예 안 쓰는 영구 방식(가장 견고):
 | 실행기 종료 | `pkill -f reserve-fast.mjs` | `Get-Process node \| Where-Object {$_.Path -like '*'} \| Stop-Process` 또는 `taskkill /IM node.exe /F` |
 | 크롬 강제 종료 | `pkill -f -- '--user-data-dir=...'` | `taskkill /IM chrome.exe /F` |
 | 슬립 방지 | `caffeinate -disu -t 3600` | `powercfg /change standby-timeout-ac 0` (또는 설정에서 잠금 해제) |
-| 격리 프로필 기본값 | `/tmp/keyescape-chrome-profile` | `$env:TEMP\keyescape-chrome-profile` |
+| 격리 프로필 기본값 | `~/.kkul-escape/chrome-profile` | `$env:TEMP\keyescape-chrome-profile` |
 
 ## 6. 예약 대기(reserve-fast.mjs)를 Windows 에서 돌릴 때 추가 확인
 

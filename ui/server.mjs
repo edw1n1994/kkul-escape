@@ -398,7 +398,7 @@ const server = http.createServer(async (req, res) => {
           if (j && j.allUnlocked) break;
           await new Promise((r2) => setTimeout(r2, 3000));
         }
-        return json(res, 200, { fixed: true, code: r.code, log: r.out.split('\n').slice(0, 30), ...(j || { ok: false, msg: '재검사 파싱 실패' }) });
+        return json(res, 200, { fixed: true, code: r.code, log: r.out.split('\n').slice(0, 30), googleLogin: /^\[GOOGLE\]/m.test(r.out), ...(j || { ok: false, msg: '재검사 파싱 실패' }) });
       }
       const r = await runNode('unlock-status.mjs', [port], HERE, 25000, { CDP_PORT: port });
       let j = null; try { j = JSON.parse(r.out); } catch {}

@@ -13,9 +13,9 @@ set -uo pipefail
 
 PORT="${1:-9222}"
 URL="${2:-${KEYESCAPE_URL:-https://www.keyescape.com/reservation1.php?zizum_num=18&theme_num=58&theme_info_num=35}}"
-PROFILE="${KEYESCAPE_PROFILE:-/tmp/keyescape-chrome-profile}"
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$DIR/../../scripts/chrome-profile.sh"   # PROFILE: 재부팅 뒤에도 남는 프로필
 
 "$CHROME" \
   --user-data-dir="$PROFILE" \
