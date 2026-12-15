@@ -8,8 +8,9 @@ const RUNTIME_FILES = ['unlock.mjs', 'ext/inject.js', 'ui/public/index.html', 'u
 // Seed files hold what the app learns at run time. They are written only when missing.
 const RUNTIME_SEEDS = ['ui/zw-open-times.json'];
 // Contract between desktop/main.cjs and ui/server.mjs (env vars, IPC messages) and the Electron Node version.
-// Bump it when that contract changes: older apps then get "download the new app" instead of an engine update.
-const SHELL_API = 1;
+// Bump it when that contract changes, or when the app itself gains something users should get (2: normal-mode
+// Google sign-in menu): older apps then get "download the new app" instead of an engine update.
+const SHELL_API = 2;
 // Engine bundles may only contain text files in these places.
 const RUNTIME_PATH = /^(?:unlock\.mjs|ext\/[\w.-]+\.js|ui\/[\w.-]+\.(?:mjs|json)|ui\/public\/[\w.-]+\.(?:html|js|css))$/;
 const safeRuntimePath = file => typeof file === 'string' && RUNTIME_PATH.test(file) && !file.split('/').includes('..');

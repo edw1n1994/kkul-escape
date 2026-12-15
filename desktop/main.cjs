@@ -4,6 +4,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { copyRuntime, writeBundle, browserCandidates } = require('./runtime.cjs');
 const { createUpdater, startRuntime } = require('./update.cjs');
+const { loginCommand, profileInUse, waitProfileFree, closeBrowser } = require('./login-browser.cjs');
 
 const smoke = process.argv.includes('--desktop-smoke');
 if (smoke) app.setPath('userData', process.env.KKUL_SMOKE_DIR || path.join(app.getPath('temp'), `kkul-smoke-${process.pid}`));
@@ -14,21 +15,28 @@ const UPDATE_INTERVAL = 6 * 60 * 60 * 1000;
 let win, backend, quitting = false, origin, updater, runtimeVersion;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function browserPort() {
-  const profile = path.join(app.getPath('userData'), 'booking-browser');
-  const activeFile = path.join(profile, 'DevToolsActivePort');
-  async function existing() {
-    try {
-      const [port, endpoint] = fs.readFileSync(activeFile, 'utf8').trim().split(/\r?\n/);
-      if (!/^\d+$/.test(port)) return null;
-      const info = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(800) }).then(r => r.json());
-      return new URL(info.webSocketDebuggerUrl).pathname === endpoint ? Number(port) : null;
-    } catch { return null; }
-  }
-  const running = await existing();
-  if (running) return running;
+const bookingProfile = () => path.join(app.getPath('userData'), 'booking-browser');
+const browserBinary = () => {
   const binary = browserCandidates(process.platform).find(file => fs.existsSync(file));
   if (!binary) throw new Error('Google Chrome 또는 Microsoft Edge를 설치한 후 앱을 다시 실행해 주세요.');
+  return binary;
+};
+// The debugging port of the booking browser, or null when it is not running.
+async function runningPort(profile = bookingProfile()) {
+  try {
+    const [port, endpoint] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/);
+    if (!/^\d+$/.test(port)) return null;
+    const info = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(800) }).then(r => r.json());
+    return new URL(info.webSocketDebuggerUrl).pathname === endpoint ? Number(port) : null;
+  } catch { return null; }
+}
+
+async function browserPort() {
+  const profile = bookingProfile();
+  const existing = () => runningPort(profile);
+  const running = await existing();
+  if (running) return running;
+  const binary = browserBinary();
   fs.mkdirSync(profile, { recursive: true });
   const args = [`--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', 'about:blank'];
   const child = process.platform === 'darwin'
@@ -47,8 +55,10 @@ async function browserPort() {
   throw new Error('예약용 브라우저 연결 시간이 초과되었습니다. 앱을 다시 실행해 주세요.');
 }
 
-let connecting;
+let connecting, loginMode = false;
 function ensureBrowser() {
+  // While the profile is open for signing in, starting the booking browser would only add a tab to that window.
+  if (loginMode) return Promise.reject(new Error('Google 로그인용 브라우저가 열려 있습니다. 로그인한 뒤 그 브라우저를 종료하고 다시 연결해 주세요.'));
   if (!connecting) connecting = browserPort().finally(() => { connecting = null; });
   return connecting;
 }
@@ -194,12 +204,53 @@ async function openGoogleLogin() {
   }
 }
 
+// For when Google refuses the sign-in inside the booking browser: closes it, opens the same profile as an
+// ordinary browser for the user to sign in, then reconnects once that browser has been quit.
+async function googleLoginNormalMode() {
+  if (loginMode) return;
+  if (await reservationBusy()) {
+    await dialog.showMessageBox(win, { type: 'warning', message: '예약 대기 중에는 사용할 수 없습니다.', detail: '예약을 중단한 뒤 다시 시도해 주세요.' });
+    return;
+  }
+  const quitHint = process.platform === 'darwin' ? '완전히 종료(Cmd+Q)' : '창을 모두 닫아 종료';
+  const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['닫고 일반 모드로 열기', '취소'], defaultId: 0, cancelId: 1,
+    message: '예약용 브라우저를 닫고 일반 모드로 다시 엽니다.',
+    detail: 'Google 이 "브라우저 또는 앱이 안전하지 않을 수 있습니다"라며 로그인을 막을 때 사용합니다.\n예약용 브라우저에 열려 있는 탭(캡차·결제 화면 포함)은 모두 닫힙니다.' });
+  if (response !== 0) return;
+  loginMode = true;
+  try {
+    const profile = bookingProfile(), binary = browserBinary();
+    const port = await runningPort(profile);
+    if (port) await closeBrowser(port);
+    if (!await waitProfileFree(profile)) throw new Error(`예약용 브라우저가 종료되지 않았습니다. 직접 ${quitHint}한 뒤 다시 시도해 주세요.`);
+    const { command, args } = loginCommand(process.platform, binary, profile);
+    await new Promise((resolve, reject) => {
+      const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('spawn', resolve);
+      child.unref();
+    });
+    await pause(1500); // Gives the browser time to mark the profile as in use.
+    for (;;) {
+      await dialog.showMessageBox(win, { type: 'info', buttons: ['다시 연결'], message: '일반 모드로 열었습니다. 그 창에서 Google 에 로그인하세요.',
+        detail: `로그인을 마치면 그 브라우저를 ${quitHint}한 뒤 [다시 연결]을 누르세요.` });
+      if (!profileInUse(profile)) break;
+      await dialog.showMessageBox(win, { type: 'warning', message: '로그인용 브라우저가 아직 열려 있습니다.', detail: `그 브라우저를 ${quitHint}한 뒤 다시 눌러 주세요.` });
+    }
+  } catch (err) {
+    await dialog.showMessageBox(win, { type: 'warning', message: 'Google 로그인용 브라우저를 열지 못했습니다.', detail: err.message });
+  } finally { loginMode = false; }
+  // The page's own reconnect handler starts the booking browser again and refreshes its state.
+  if (win && !win.isDestroyed()) win.webContents.executeJavaScript(`typeof reconnectBrowser === 'function' && reconnectBrowser()`).catch(() => {});
+}
+
 function buildMenu() {
   const version = runtimeVersion || app.getVersion();
   const engineNewer = runtimeVersion && runtimeVersion !== app.getVersion();
   if (process.platform === 'darwin') app.setAboutPanelOptions({ applicationVersion: version, ...(engineNewer && { version: `앱 ${app.getVersion()}` }) });
   const help = [{ label: '앱 데이터 폴더 열기', click: () => shell.openPath(app.getPath('userData')) }];
-  if (!smoke) help.push({ label: '예약용 브라우저에서 Google 로그인 열기…', click: openGoogleLogin });
+  if (!smoke) help.push({ label: '예약용 브라우저에서 Google 로그인 열기…', click: openGoogleLogin },
+    { label: 'Google 로그인이 막힐 때 — 일반 모드로 열기…', click: googleLoginNormalMode });
   if (updater) help.push({ type: 'separator' }, { label: `업데이트 확인… (현재 ${version})`, click: () => checkForUpdates(true) });
   if (updater && engineNewer) help.push({
     label: `기본 버전(${app.getVersion()})으로 되돌리기`,
